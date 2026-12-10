@@ -1,22 +1,60 @@
-# Release Notes
+# Releases
 
-Diffy releases are ad-hoc signed, but they are not Developer ID signed or notarized.
+Diffy requires macOS 26 and is ad-hoc signed — not Developer ID signed or notarized. Public updates ship through the Homebrew Cask tap.
 
-Current builds require macOS 26 because Diffy uses Liquid Glass APIs.
+## Before packaging
 
-## Local Release
+- `swift test` green, then `./script/build_and_run.sh` and the GUI checks for the release.
+- Bump the version in **both** scripts: the default `VERSION` in `script/package_release.sh` and the version written by `script/build_and_run.sh` for dev builds.
+- Check the last tag before picking a number — tags live only on the remote, so fetch first:
 
-Run from the Mac terminal:
+```bash
+git fetch --tags
+git tag --sort=-creatordate | head -3
+```
+
+## Package
 
 ```bash
 ./script/package_release.sh <version> <build>
 ```
 
-The script builds and ad-hoc signs Diffy in temporary storage, creates `dist/release/Diffy-<version>.zip`, and verifies the app extracted from that archive.
+Builds, ad-hoc signs, and creates `dist/release/Diffy-<version>.zip`, then verifies the app extracted from that archive and prints the zip's SHA256.
 
-## Sparkle Metadata
+## Publish the GitHub Release
 
-Sparkle update checks are enabled only when the app bundle contains both `SUFeedURL` and `SUPublicEDKey`.
+```bash
+gh release create v<version> \
+  dist/release/Diffy-<version>.zip \
+  --repo tiliakoos/diffy \
+  --title "v<version> — <headline>" \
+  --notes "<markdown release notes>"
+```
+
+`gh` creates the `v<version>` tag, uploads the zip, and publishes in one step.
+
+## Update the Cask
+
+In the `tiliakoos/homebrew-diffy` tap repo (`Casks/diffy.rb`):
+
+1. Bump `version` and `sha256` (the SHA256 printed by the packaging script). Keep `depends_on macos: ">= :tahoe"`.
+2. Commit and push, then fast-forward Homebrew's own tap clone before auditing:
+
+```bash
+TAP="$(brew --repository)/Library/Taps/tiliakoos/homebrew-diffy"
+git -C "$TAP" fetch <path-to-local-homebrew-diffy> main && git -C "$TAP" merge --ff-only FETCH_HEAD
+brew audit --cask tiliakoos/diffy/diffy
+brew fetch --cask tiliakoos/diffy/diffy --force
+brew style tiliakoos/diffy
+```
+
+`brew audit` hard-fails when Xcode is older than the running macOS; until that is fixed, `brew fetch` (downloads and verifies the SHA) and `brew style` are the checks that run.
+
+Users get the release via `brew upgrade --cask diffy`. Because the builds are ad-hoc signed, they must run `xattr -dr com.apple.quarantine /Applications/Diffy.app` after every install or upgrade — Homebrew 5.x removed `--no-quarantine` and does not auto-remove the quarantine xattr for third-party tap casks.
+
+## Sparkle
+
+Sparkle is linked unconditionally, but update checks activate only when the app bundle contains both `SUFeedURL` and `SUPublicEDKey`. `package_release.sh` writes those keys only when both env vars are set — so debug/dev builds leave Check for Updates disabled rather than hitting a live feed:
 
 ```bash
 export DIFFY_SPARKLE_FEED_URL="https://your-github-pages-site/appcast.xml"
@@ -24,6 +62,4 @@ export DIFFY_SPARKLE_PUBLIC_KEY="your-sparkle-eddsa-public-key"
 ./script/package_release.sh <version> <build>
 ```
 
-After packaging, use Sparkle's `generate_appcast` tool on `dist/release` and publish the zip plus appcast over HTTPS, for example with GitHub Pages and GitHub Releases.
-
-Current public updates are delivered through the Homebrew Cask tap. Sparkle remains packaged and metadata-gated until an appcast is deliberately published.
+After packaging, Sparkle's `generate_appcast` tool on `dist/release` produces the appcast to publish alongside the zip (for example via GitHub Pages and Releases). Until an appcast is deliberately published, updates are delivered through the Homebrew Cask tap only.
