@@ -52,7 +52,7 @@ public enum ControlSelection {
     }
 
     /// Case- and accent-insensitive, surrounding spaces ignored.
-    static func folded(_ value: String) -> String {
+    public static func folded(_ value: String) -> String {
         value.trimmingCharacters(in: .whitespacesAndNewlines)
             .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
     }
