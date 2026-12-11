@@ -64,6 +64,14 @@ final class ControlProtocolTests: XCTestCase {
         XCTAssertThrowsError(try LabelSpec.apply(text: nil, position: "sideways", to: current))
     }
 
+    func testPlainTextRefusesControlAndBidiCharactersButKeepsEmojiJoiners() throws {
+        XCTAssertEqual(try TextSpec.plain("Work 👩‍💻", what: "A name"), "Work 👩‍💻")
+        XCTAssertThrowsError(try TextSpec.plain("a\u{1B}[31m", what: "A name"))
+        XCTAssertThrowsError(try TextSpec.plain("a\nb", what: "A name"))
+        XCTAssertThrowsError(try TextSpec.plain("evil\u{202E}txt.exe", what: "A name"))
+        XCTAssertThrowsError(try TextSpec.plain("x\u{2066}y", what: "A name"))
+    }
+
     func testEditorSpecRoundTrips() throws {
         for editor: EditorPreference in [.systemDefault, .appBundleIdentifier("com.microsoft.VSCode"), .command("code {path}")] {
             XCTAssertEqual(try EditorSpec.parse(EditorSpec.string(for: editor)), editor)

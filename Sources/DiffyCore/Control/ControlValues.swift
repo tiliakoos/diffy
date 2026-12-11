@@ -134,10 +134,17 @@ public enum EditorSpec {
 /// Free text from the CLI or a setup file (names, labels, paths, editor commands). Control
 /// characters are refused so nothing can rewrite the terminal when a plan or status is shown.
 public enum TextSpec {
+    static let bidiControls: Set<UInt32> = [0x061C, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069]
+
     public static func plain(_ value: String, what: String) throws -> String {
         let hasControl = value.unicodeScalars.contains { $0.properties.generalCategory == .control || $0 == "\u{2028}" || $0 == "\u{2029}" }
         guard !hasControl else {
             throw ControlError(.invalid, "\(what) can't contain control characters or line breaks.")
+        }
+        // Bidi overrides and isolates can make a plan line read differently from what applies.
+        // The zero-width joiner stays allowed: emoji such as 👩‍💻 need it.
+        guard !value.unicodeScalars.contains(where: { bidiControls.contains($0.value) }) else {
+            throw ControlError(.invalid, "\(what) can't contain text-direction control characters.")
         }
         return value
     }
