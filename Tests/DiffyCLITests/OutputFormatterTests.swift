@@ -40,6 +40,17 @@ final class OutputFormatterTests: XCTestCase {
         """)
     }
 
+    func testBinaryOnlyChangesAndQuietGroupHeader() {
+        let group = RepositoryGroup(name: "Art")
+        let repo = RepositoryConfig(displayName: "assets", path: "/code/assets", groupID: group.id)
+        let summary = RepoDiffSummary(repository: repo, unstagedFiles: [ChangedFileSummary(path: "logo.png", displayStatus: "M", addedLines: 0, removedLines: 0, section: .unstaged, isBinary: true)], refreshedAt: now, branch: .branch("main"))
+        let report = StatusReport(groups: [GroupStatus(
+            group: GroupInfo(group: group, position: 1, repositories: [repo]), added: 0, removed: 0,
+            repositories: [RepositoryStatus(repository: repo, summary: summary, parentName: nil, pending: false, includeFiles: false)]
+        )])
+        XCTAssertEqual(OutputFormatter.status(report, now: now), "Art\n  assets (main)  1 binary file")
+    }
+
     func testEmptyAndPlanAndHistory() {
         XCTAssertTrue(OutputFormatter.status(StatusReport(groups: []), now: now).contains("diffy repo add"))
         XCTAssertEqual(OutputFormatter.plan(ApplyReport(dryRun: true, changes: ["Create group \"A\""])), "Would change (dry run, nothing applied):\n  • Create group \"A\"")

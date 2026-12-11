@@ -147,6 +147,8 @@ public struct RepositoryStatus: Codable, Hashable, Sendable {
     public var added: Int
     public var removed: Int
     public var changedFiles: Int
+    /// Changed files git counts no lines for (images, archives…).
+    public var binaryFiles: Int
     public var clean: Bool
     /// True when Diffy hasn't finished reading this repository yet; the counts are not real.
     public var pending: Bool
@@ -172,6 +174,7 @@ public struct RepositoryStatus: Codable, Hashable, Sendable {
         added = summary?.addedLines ?? 0
         removed = summary?.removedLines ?? 0
         changedFiles = files.count
+        binaryFiles = files.filter(\.binary).count
         error = summary?.errorMessage
         self.pending = pending || summary == nil
         clean = !self.pending && error == nil && files.isEmpty

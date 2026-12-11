@@ -47,7 +47,8 @@ enum OutputFormatter {
         }
         return report.groups.map { group in
             var lines: [String] = []
-            var header = group.group.name + "  " + counts(added: group.added, removed: group.removed)
+            var header = group.group.name
+            if group.added > 0 || group.removed > 0 { header += "  " + counts(added: group.added, removed: group.removed) }
             if !group.group.visibleInMenuBar { header += "  (hidden from the menu bar)" }
             lines.append(header)
             if group.repositories.isEmpty {
@@ -86,7 +87,15 @@ enum OutputFormatter {
         if let error = row.error { return "error: " + (error.split(separator: "\n").first.map(String.init) ?? error) }
         if row.pending { return "reading…" }
         if row.clean { return "✓ clean" }
-        var parts = [counts(added: row.added, removed: row.removed), "\(row.changedFiles) file\(row.changedFiles == 1 ? "" : "s")"]
+        let files = "\(row.changedFiles) file\(row.changedFiles == 1 ? "" : "s")"
+        var parts: [String]
+        if row.added > 0 || row.removed > 0 {
+            parts = [counts(added: row.added, removed: row.removed), files]
+        } else if row.binaryFiles == row.changedFiles {
+            parts = ["\(row.binaryFiles) binary file\(row.binaryFiles == 1 ? "" : "s")"]
+        } else {
+            parts = [files + " changed, no line counts"]
+        }
         if let changed = row.changedAt, now.timeIntervalSince(changed) >= 60 {
             parts.append("changed \(age(changed, now: now)) ago")
         }
