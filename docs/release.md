@@ -19,7 +19,7 @@ git tag --sort=-creatordate | head -3
 ./script/package_release.sh <version> <build>
 ```
 
-Builds, ad-hoc signs, and creates `dist/release/Diffy-<version>.zip`, then verifies the app extracted from that archive and prints the zip's SHA256. The `diffy` CLI ships inside the bundle at `Contents/Helpers/diffy` (built as `diffy-cli`, signed before the bundle).
+Builds, ad-hoc signs, and creates `dist/release/Diffy-<version>.zip`, then verifies the app extracted from that archive and prints the zip's SHA256. The `diffy` CLI ships inside the bundle at `Contents/Helpers/diffy` (built as `diffy-cli`, signed before the bundle). Check it in the extracted app: `Contents/Helpers/diffy version` prints the release version and protocol.
 
 ## Publish the GitHub Release
 
@@ -31,13 +31,13 @@ gh release create v<version> \
   --notes "<markdown release notes>"
 ```
 
-`gh` creates the `v<version>` tag, uploads the zip, and publishes in one step.
+`gh` creates the `v<version>` tag, uploads the zip, and publishes in one step. If the upload fails (an HTTP 408 happened on 0.15.0), `gh` cleans up the half-made release and tag; check with `gh release list` and run the same command again.
 
 ## Update the Cask
 
 In the `tiliakoos/homebrew-diffy` tap repo (`Casks/diffy.rb`):
 
-1. Bump `version` and `sha256` (the SHA256 printed by the packaging script). Keep `depends_on macos: ">= :tahoe"` and the `binary "#{appdir}/Diffy.app/Contents/Helpers/diffy"` stanza that links the CLI (0.15.0 and later).
+1. Bump `version` and `sha256` (the SHA256 printed by the packaging script). Keep `depends_on macos: ">= :tahoe"` and the `binary "#{appdir}/Diffy.app/Contents/Helpers/diffy"` stanza that links the CLI (0.15.0 and later), and the caveat telling users to quit and reopen Diffy after upgrading (a copy left running from before the upgrade doesn't answer the CLI).
 2. Commit and push, then fast-forward Homebrew's own tap clone before auditing:
 
 ```bash
@@ -50,7 +50,7 @@ brew style tiliakoos/diffy
 
 `brew audit` hard-fails when Xcode is older than the running macOS; until that is fixed, `brew fetch` (downloads and verifies the SHA) and `brew style` are the checks that run.
 
-Users get the release via `brew upgrade --cask diffy`. Because the builds are ad-hoc signed, they must run `xattr -dr com.apple.quarantine /Applications/Diffy.app` after every install or upgrade — Homebrew 5.x removed `--no-quarantine` and does not auto-remove the quarantine xattr for third-party tap casks.
+Users get the release via `brew upgrade --cask diffy`. Because the builds are ad-hoc signed, they must run `xattr -dr com.apple.quarantine /Applications/Diffy.app` after every install or upgrade, then reopen Diffy — Homebrew 5.x removed `--no-quarantine` and does not auto-remove the quarantine xattr for third-party tap casks.
 
 ## Sparkle
 
