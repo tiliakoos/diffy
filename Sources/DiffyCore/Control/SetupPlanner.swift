@@ -17,8 +17,9 @@ public struct SetupPlan: Sendable {
 /// - A listed repository moves to its listed group, with its worktrees.
 /// - Listed groups and repositories take the file's order, among the slots they already hold,
 ///   so anything unlisted stays where it is.
-/// - Nothing is removed unless `prune` is set: then groups and repositories the file doesn't
-///   list stop being tracked (nothing on disk changes).
+/// - Nothing is removed unless `prune` is set: then groups the file doesn't list, and
+///   repositories missing from a group that lists its repositories, stop being tracked
+///   (nothing on disk changes).
 public enum SetupPlanner {
     public static func plan(
         _ document: SetupDocument,
@@ -52,8 +53,9 @@ public enum SetupPlanner {
             listedGroupIDs.append(groupID)
             changes += try update(&groups[groupIndex], from: setupGroup)
 
+            guard let setupRepositories = setupGroup.repositories else { continue }
             var listed: [UUID] = []
-            for setupRepository in setupGroup.repositories {
+            for setupRepository in setupRepositories {
                 let path = expanded(setupRepository.path)
                 let canonical = canonicalPath(path)
 
@@ -98,8 +100,12 @@ public enum SetupPlanner {
             }
             groups.removeAll { !listedGroupIDs.contains($0.id) }
 
+            // Only groups that list their repositories prune them.
             let listed = Set(listedRepositoryIDs.values.flatMap { $0 })
-            let unlisted = repositories.filter { !$0.isAutoManaged && $0.parentRepositoryID == nil && !listed.contains($0.id) }
+            let unlisted = repositories.filter {
+                !$0.isAutoManaged && $0.parentRepositoryID == nil && !listed.contains($0.id)
+                    && listedRepositoryIDs[$0.groupID] != nil
+            }
             for row in unlisted {
                 repositories.removeAll { $0.id == row.id || $0.parentRepositoryID == row.id }
                 changes.append("Stop tracking \(row.displayName) (\(row.path))")
@@ -138,7 +144,7 @@ public enum SetupPlanner {
             guard groupNames.insert(ControlSelection.folded(name)).inserted else {
                 throw ControlError(.invalid, "The file lists the group \"\(name)\" twice.")
             }
-            for repository in group.repositories {
+            for repository in group.repositories ?? [] {
                 _ = try TextSpec.plain(repository.path, what: "A repository path")
                 _ = try TextSpec.plain(repository.name ?? "", what: "A repository name")
                 let path = expanded(repository.path)

@@ -99,6 +99,16 @@ final class SetupPlannerTests: XCTestCase {
         XCTAssertTrue(plan.changes.contains("Stop tracking api (/tmp/plan/api)"))
     }
 
+    func testPruneLeavesTheRowsOfAGroupThatDoesNotListThem() throws {
+        let (groups, repositories) = state()
+        let document = SetupDocument(groups: [SetupGroup(name: "Work", color: "red"), SetupGroup(name: "Side", repositories: [])])
+
+        let plan = try SetupPlanner.plan(document, groups: groups, repositories: repositories, prune: true)
+
+        XCTAssertEqual(plan.repositories.map(\.displayName), ["app", "feature", "api"], "Work keeps its rows; Side listed none")
+        XCTAssertEqual(plan.changes, ["Set group \"Work\" color to #FF3B30", "Stop tracking notes (/tmp/plan/notes)"])
+    }
+
     func testOrderFollowsTheFileWithinTheSlotsListedItemsHold() throws {
         let (groups, repositories) = state()
         let document = SetupDocument(groups: [

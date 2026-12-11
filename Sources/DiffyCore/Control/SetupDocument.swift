@@ -43,7 +43,9 @@ public struct SetupGroup: Codable, Hashable, Sendable {
     public var labelPosition: String?
     /// True removes the group's badge from the menu bar.
     public var hidden: Bool?
-    public var repositories: [SetupRepository]
+    /// The group's repositories, in order. Left out, the group's rows are left as they are,
+    /// even with `--prune`.
+    public var repositories: [SetupRepository]?
 
     public init(
         name: String,
@@ -53,7 +55,7 @@ public struct SetupGroup: Codable, Hashable, Sendable {
         label: String? = nil,
         labelPosition: String? = nil,
         hidden: Bool? = nil,
-        repositories: [SetupRepository] = []
+        repositories: [SetupRepository]? = nil
     ) {
         self.name = name
         self.color = color
@@ -78,7 +80,7 @@ public struct SetupGroup: Codable, Hashable, Sendable {
         label = try container.decodeIfPresent(String.self, forKey: .label)
         labelPosition = try container.decodeIfPresent(String.self, forKey: .labelPosition)
         hidden = try container.decodeIfPresent(Bool.self, forKey: .hidden)
-        repositories = try container.decodeIfPresent([SetupRepository].self, forKey: .repositories) ?? []
+        repositories = try container.decodeIfPresent([SetupRepository].self, forKey: .repositories)
     }
 }
 

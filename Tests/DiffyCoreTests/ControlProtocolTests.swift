@@ -160,10 +160,11 @@ final class ControlProtocolTests: XCTestCase {
         XCTAssertEqual(exported.additionColor, "system")
         XCTAssertEqual(exported.label, "W")
         XCTAssertEqual(exported.hidden, false)
-        XCTAssertEqual(exported.repositories.map(\.path), ["/tmp/app"])
-        XCTAssertEqual(exported.repositories[0].countInTotals, false)
-        XCTAssertEqual(exported.repositories[0].editor, "command:code {path}")
-        XCTAssertEqual(exported.repositories[0].hiddenWorktrees, [HiddenWorktreeInfo(path: "/tmp/old", branch: "old")])
+        let rows = try XCTUnwrap(exported.repositories)
+        XCTAssertEqual(rows.map(\.path), ["/tmp/app"])
+        XCTAssertEqual(rows[0].countInTotals, false)
+        XCTAssertEqual(rows[0].editor, "command:code {path}")
+        XCTAssertEqual(rows[0].hiddenWorktrees, [HiddenWorktreeInfo(path: "/tmp/old", branch: "old")])
 
         let data = try ControlCoding.encoder().encode(document)
         XCTAssertEqual(try ControlCoding.decoder().decode(SetupDocument.self, from: data), document)
@@ -173,7 +174,7 @@ final class ControlProtocolTests: XCTestCase {
         let json = #"{"groups":[{"name":"Work","repositories":[{"path":"~/code/app"}]}]}"#
         let document = try ControlCoding.decoder().decode(SetupDocument.self, from: Data(json.utf8))
         XCTAssertEqual(document.version, 1)
-        XCTAssertEqual(document.groups[0].repositories[0].path, "~/code/app")
+        XCTAssertEqual(document.groups[0].repositories?[0].path, "~/code/app")
         XCTAssertNil(document.groups[0].color)
     }
 }
