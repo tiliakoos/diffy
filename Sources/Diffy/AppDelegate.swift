@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var statusItemManager: StatusItemManager?
     private var mainWindowController: MainWindowController?
+    private var controlService: ControlService?
 
     private static let hasLaunchedBeforeKey = "DiffyHasLaunchedBefore"
 
@@ -26,6 +27,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         store.start()
 
+        let controlService = ControlService(store: store, launchAtLogin: launchAtLoginController)
+        controlService.start()
+        self.controlService = controlService
+
         let defaults = UserDefaults.standard
         if defaults.bool(forKey: Self.hasLaunchedBeforeKey) == false {
             defaults.set(true, forKey: Self.hasLaunchedBeforeKey)
@@ -41,6 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        controlService?.stop()
         store.stop()
     }
 }

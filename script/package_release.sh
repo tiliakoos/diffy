@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="Diffy"
 BUNDLE_ID="com.nickt.diffy"
-VERSION="${1:-0.14.0}"
+VERSION="${1:-0.15.0}"
 BUILD_NUMBER="${2:-1}"
 DIST_DIR="$ROOT_DIR/dist"
 RELEASE_DIR="$DIST_DIR/release"
@@ -14,6 +14,7 @@ CONTENTS_DIR="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 FRAMEWORKS_DIR="$CONTENTS_DIR/Frameworks"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
+HELPERS_DIR="$CONTENTS_DIR/Helpers"
 ZIP_PATH="$RELEASE_DIR/$APP_NAME-$VERSION.zip"
 
 trap 'rm -rf "$STAGING_DIR"' EXIT
@@ -57,8 +58,11 @@ cd "$ROOT_DIR"
 swift build --configuration release
 
 rm -rf "$RELEASE_DIR"
-mkdir -p "$RELEASE_DIR" "$MACOS_DIR" "$FRAMEWORKS_DIR" "$RESOURCES_DIR"
+mkdir -p "$RELEASE_DIR" "$MACOS_DIR" "$FRAMEWORKS_DIR" "$RESOURCES_DIR" "$HELPERS_DIR"
 cp "$ROOT_DIR/.build/release/$APP_NAME" "$MACOS_DIR/$APP_NAME"
+# The diffy CLI. Built as diffy-cli (diffy would clash with Diffy on a case-insensitive
+# volume) and kept out of Contents/MacOS for the same reason.
+cp "$ROOT_DIR/.build/release/diffy-cli" "$HELPERS_DIR/diffy"
 
 if [[ -f "$ROOT_DIR/Resources/Diffy.icns" ]]; then
   cp "$ROOT_DIR/Resources/Diffy.icns" "$RESOURCES_DIR/Diffy.icns"
@@ -119,6 +123,7 @@ cat >> "$CONTENTS_DIR/Info.plist" <<PLIST
 PLIST
 
 clean_code_signing_xattrs "$APP_DIR"
+codesign --force --sign - "$HELPERS_DIR/diffy" >/dev/null
 if ! codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>/dev/null; then
   clean_code_signing_xattrs "$APP_DIR"
   codesign --force --deep --sign - "$APP_DIR" >/dev/null

@@ -18,6 +18,7 @@ A small native macOS menu bar app that shows live working-tree diff stats for yo
 - **History**: recent commits per repository, with unpushed commits marked and the upstream shown as a divider. Diffy never fetches.
 - **Your order**: drag repositories and worktrees to reorder them, in the popover or the Diffy window.
 - **Diffy window** (⌘O): manage groups, colours, labels, editors and repositories. Right-click a badge to add a repository, open Settings or hide the badge.
+- **`diffy` command**: everything the window does, from a terminal or a coding agent. See below.
 
 ## Install
 
@@ -29,15 +30,35 @@ xattr -dr com.apple.quarantine /Applications/Diffy.app
 
 Requires macOS 26. Diffy is ad-hoc signed, not notarized, so the `xattr` step is needed after every install or upgrade (`brew upgrade --cask diffy`).
 
+## Command line and agents
+
+The Homebrew install also puts a `diffy` command on your `PATH`. It talks to the running app (and starts it if it isn't running), so anything it changes shows up in the menu bar at once. Set Diffy up by hand, with `diffy`, or by asking a coding agent to do it; all three edit the same setup.
+
+```bash
+diffy status                          # this repository's group: counts, branches, errors
+diffy status --all --files --json     # everything, with changed files, as JSON
+diffy repo add                        # track the repository you're in (worktrees are found)
+diffy repo add ~/code/api --group Work
+diffy group set --color purple --label 🔥   # the group of the repository you're in
+diffy worktree track --new-group Hotfix
+diffy history --limit 20              # recent commits, unpushed ones marked
+diffy export > setup.json             # the whole setup as a file…
+diffy apply setup.json --dry-run      # …and back, after editing it (add --prune to remove)
+diffy help --json                     # every command and option, for agents
+```
+
+Inside a repository, commands that take a repository or group default to the one you're in. Every command takes `--json`; errors then come back as `{"error": {"code", "message"}}` with a non-zero exit code. To let an agent such as Claude Code drive it, tell it that `diffy` exists (for example in your `CLAUDE.md`) and that `diffy help --json` describes it.
+
 ## Read-only
 
-Diffy only runs observational git commands (`status`, `diff`, `log`, `show`, `rev-list`, `rev-parse`, `worktree list`) with optional locks off. The one exception is **Remove Worktree…**, which you confirm and which runs `git worktree remove` without `--force`.
+Diffy only runs observational git commands (`status`, `diff`, `log`, `show`, `rev-list`, `rev-parse`, `worktree list`) with optional locks off. The one exception is **Remove Worktree…**, which you confirm in the app and which runs `git worktree remove` without `--force`; the `diffy` command can't run it. `diffy` changes only Diffy's own settings, never your repositories.
 
 ## Build from source
 
 ```bash
 swift test
 ./script/build_and_run.sh                     # builds, signs and launches dist/Diffy.app
+                                              # (the CLI is dist/Diffy.app/Contents/Helpers/diffy)
 ./script/package_release.sh <version> <build> # release zip in dist/release/
 ```
 

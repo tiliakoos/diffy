@@ -19,7 +19,7 @@ git tag --sort=-creatordate | head -3
 ./script/package_release.sh <version> <build>
 ```
 
-Builds, ad-hoc signs, and creates `dist/release/Diffy-<version>.zip`, then verifies the app extracted from that archive and prints the zip's SHA256.
+Builds, ad-hoc signs, and creates `dist/release/Diffy-<version>.zip`, then verifies the app extracted from that archive and prints the zip's SHA256. The `diffy` CLI ships inside the bundle at `Contents/Helpers/diffy` (built as `diffy-cli`, signed before the bundle).
 
 ## Publish the GitHub Release
 
@@ -37,7 +37,7 @@ gh release create v<version> \
 
 In the `tiliakoos/homebrew-diffy` tap repo (`Casks/diffy.rb`):
 
-1. Bump `version` and `sha256` (the SHA256 printed by the packaging script). Keep `depends_on macos: ">= :tahoe"`.
+1. Bump `version` and `sha256` (the SHA256 printed by the packaging script). Keep `depends_on macos: ">= :tahoe"` and the `binary "#{appdir}/Diffy.app/Contents/Helpers/diffy"` stanza that links the CLI (0.15.0 and later).
 2. Commit and push, then fast-forward Homebrew's own tap clone before auditing:
 
 ```bash

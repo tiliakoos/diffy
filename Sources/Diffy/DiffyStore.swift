@@ -12,6 +12,17 @@ enum RepositoryDestination {
     case newGroup
 }
 
+/// A store operation that couldn't run, with the message to show.
+struct StoreError: LocalizedError, Equatable {
+    let message: String
+
+    init(_ message: String) {
+        self.message = message
+    }
+
+    var errorDescription: String? { message }
+}
+
 struct CommitHistoryState: Equatable {
     var requestID: UUID
     var limit: Int
@@ -162,35 +173,50 @@ final class DiffyStore: ObservableObject {
     // MARK: - Repositories
 
     func addRepository(path: String, destination: RepositoryDestination) {
+        do {
+            try insertRepository(path: path, destination: destination)
+        } catch {
+            lastAddError = error.localizedDescription
+        }
+    }
+
+    /// Add a repository, or track an already-discovered worktree at `path` separately. Throws
+    /// instead of setting `lastAddError`, so a CLI failure never shows in the window.
+    /// `newGroupName` names the group `.newGroup` creates (default: the folder name);
+    /// `validated` skips the git check when the caller already ran it off the main actor.
+    @discardableResult
+    func insertRepository(
+        path: String,
+        destination: RepositoryDestination,
+        newGroupName: String? = nil,
+        displayName: String? = nil,
+        validated: Bool = false
+    ) throws -> RepositoryConfig {
         let url = URL(fileURLWithPath: path)
         let canonical = canonicalPath(url.path)
 
         if let existing = repositories.first(where: { canonicalPath($0.path) == canonical }) {
-            if existing.isAutoManaged {
-                guard let groupID = destinationGroupID(for: destination, name: url.lastPathComponent) else { return }
-                promoteAutoManagedRepository(
-                    existing,
-                    toPath: url.path,
-                    displayName: existing.displayName,
-                    groupID: groupID
-                )
-            } else {
-                lastAddError = "This path is already tracked."
+            guard existing.isAutoManaged else {
+                throw StoreError("This path is already tracked.")
             }
-            return
+            let groupID = try destinationGroupID(for: destination, name: newGroupName ?? url.lastPathComponent)
+            promoteAutoManagedRepository(
+                existing,
+                toPath: url.path,
+                displayName: displayName ?? existing.displayName,
+                groupID: groupID
+            )
+            return repositories.first { $0.id == existing.id } ?? existing
         }
 
-        do {
+        if !validated {
             try gitClient.validateRepository(path: url.path)
-        } catch {
-            lastAddError = error.localizedDescription
-            return
         }
 
-        guard let groupID = destinationGroupID(for: destination, name: url.lastPathComponent) else { return }
+        let groupID = try destinationGroupID(for: destination, name: newGroupName ?? url.lastPathComponent)
 
         let config = RepositoryConfig(
-            displayName: url.lastPathComponent,
+            displayName: displayName ?? url.lastPathComponent,
             path: url.path,
             groupID: groupID
         )
@@ -198,14 +224,14 @@ final class DiffyStore: ObservableObject {
         lastAddError = nil
         save()
         seedRow(config)
+        return config
     }
 
-    private func destinationGroupID(for destination: RepositoryDestination, name: String) -> UUID? {
+    private func destinationGroupID(for destination: RepositoryDestination, name: String) throws -> UUID {
         switch destination {
         case .existingGroup(let id):
             guard groups.contains(where: { $0.id == id }) else {
-                lastAddError = "The selected group no longer exists."
-                return nil
+                throw StoreError("The selected group no longer exists.")
             }
             return id
         case .newGroup:
@@ -251,16 +277,26 @@ final class DiffyStore: ObservableObject {
 
     /// Turn an auto-discovered worktree into a row the user owns, keeping its name (the branch).
     func trackWorktreeSeparately(repositoryID: UUID, destination: RepositoryDestination) {
-        guard let repository = repositories.first(where: { $0.id == repositoryID }),
-              repository.isAutoManaged,
-              let groupID = destinationGroupID(for: destination, name: repository.displayName)
-        else { return }
+        do {
+            try promoteWorktree(repositoryID: repositoryID, destination: destination)
+        } catch {
+            lastAddError = error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    func promoteWorktree(repositoryID: UUID, destination: RepositoryDestination, newGroupName: String? = nil) throws -> RepositoryConfig {
+        guard let repository = repositories.first(where: { $0.id == repositoryID }), repository.isAutoManaged else {
+            throw StoreError("Only a discovered worktree can be tracked separately.")
+        }
+        let groupID = try destinationGroupID(for: destination, name: newGroupName ?? repository.displayName)
         promoteAutoManagedRepository(
             repository,
             toPath: repository.path,
             displayName: repository.displayName,
             groupID: groupID
         )
+        return repositories.first { $0.id == repositoryID } ?? repository
     }
 
     /// Stop showing an auto-discovered worktree without touching it on disk. The dismissal is
@@ -538,7 +574,7 @@ final class DiffyStore: ObservableObject {
         for group in groups where !orderedIDs.contains(group.id) {
             reordered.append(group)
         }
-        guard reordered.count == groups.count else { return }
+        guard reordered.count == groups.count, reordered != groups else { return }
         groups = reordered
         save()
     }
@@ -707,6 +743,64 @@ final class DiffyStore: ObservableObject {
         }
     }
 
+    // MARK: - Batch replace
+
+    /// Swap in a whole new setup at once (what `diffy apply` produces): one assignment each of
+    /// the summaries, rows and groups, so the menu bar rebuilds once, and one save. New rows
+    /// get a watcher and a first refresh; removed rows are torn down. Everything is refreshed
+    /// afterwards, so moved and promoted rows and their old parents settle.
+    func replaceConfiguration(groups newGroups: [RepositoryGroup], repositories newRepositories: [RepositoryConfig]) {
+        let oldIDs = Set(repositories.map(\.id))
+        let newIDs = Set(newRepositories.map(\.id))
+        let removedIDs = oldIDs.subtracting(newIDs)
+
+        var newSummaries = summaries
+        for id in removedIDs {
+            newSummaries.removeValue(forKey: id)
+            commitHistories.removeValue(forKey: id)
+            commitDetails.removeValue(forKey: id)
+            refreshRequestIDs.removeValue(forKey: id)
+            lastWorktreeEntries.removeValue(forKey: id)
+            watchers[id]?.stop()
+            watchers.removeValue(forKey: id)
+        }
+        for repository in newRepositories {
+            if var summary = newSummaries[repository.id] {
+                summary.repository = repository
+                newSummaries[repository.id] = summary
+            } else {
+                newSummaries[repository.id] = .empty(for: repository)
+            }
+        }
+        let oldPaths = Dictionary(repositories.map { ($0.id, $0.path) }, uniquingKeysWith: { first, _ in first })
+
+        summaries = newSummaries
+        repositories = newRepositories
+        groups = newGroups
+        save()
+
+        for repository in newRepositories where oldPaths[repository.id] != repository.path {
+            restartWatcher(for: repository)
+        }
+        refreshAll()
+    }
+
+    // MARK: - Waiting for refreshes
+
+    /// True while a refresh of the row is in flight (including its very first one).
+    func isRefreshing(_ repositoryID: UUID) -> Bool {
+        refreshRequestIDs[repositoryID] != nil
+    }
+
+    /// Wait until none of the rows `scope` returns is refreshing, or until `timeout`. `scope` is
+    /// re-read each time, so worktrees a parent's refresh discovers are waited for too.
+    func waitForRefreshes(of scope: () -> [UUID], timeout: TimeInterval) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline, scope().contains(where: isRefreshing) {
+            try? await Task.sleep(for: .milliseconds(40))
+        }
+    }
+
     // MARK: - Refresh plumbing
 
     func refreshAll() {
@@ -766,6 +860,7 @@ final class DiffyStore: ObservableObject {
                     guard self.refreshRequestIDs[repository.id] == requestID,
                           self.repositories.contains(where: { $0.id == repository.id })
                     else { return }
+                    self.refreshRequestIDs.removeValue(forKey: repository.id)
                     if self.summaries[repository.id] != summary {
                         self.summaries[repository.id] = summary
                     }
@@ -782,6 +877,7 @@ final class DiffyStore: ObservableObject {
                     guard self.refreshRequestIDs[repository.id] == requestID,
                           self.repositories.contains(where: { $0.id == repository.id })
                     else { return }
+                    self.refreshRequestIDs.removeValue(forKey: repository.id)
                     if self.summaries[repository.id] != result {
                         self.summaries[repository.id] = result
                     }
@@ -945,10 +1041,10 @@ final class DiffyStore: ObservableObject {
     }
 
     private static func defaultStorageURL() -> URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Diffy", isDirectory: true)
-            .appendingPathComponent("repositories.json")
+        ControlProtocol.stateFileURL()
     }
+
+    var storageFileURL: URL { storageURL }
 
     private func updateSummaryRepository(_ repository: RepositoryConfig) {
         if var summary = summaries[repository.id] {

@@ -10,6 +10,7 @@ CONTENTS_DIR="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 FRAMEWORKS_DIR="$CONTENTS_DIR/Frameworks"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
+HELPERS_DIR="$CONTENTS_DIR/Helpers"
 
 clean_code_signing_xattrs() {
   local bundle_path="$1"
@@ -48,15 +49,20 @@ clean_code_signing_xattrs() {
 
 cd "$ROOT_DIR"
 
-if pgrep -x "$APP_NAME" >/dev/null 2>&1; then
+# --bundle-only builds dist/Diffy.app without stopping a running Diffy or launching the build,
+# e.g. to run the dev bundle against a copy of the settings with DIFFY_SUPPORT_DIR.
+if [[ "${1:-}" != "--bundle-only" ]] && pgrep -x "$APP_NAME" >/dev/null 2>&1; then
   pkill -x "$APP_NAME" || true
 fi
 
 swift build
 
 rm -rf "$APP_DIR"
-mkdir -p "$MACOS_DIR" "$FRAMEWORKS_DIR" "$RESOURCES_DIR"
+mkdir -p "$MACOS_DIR" "$FRAMEWORKS_DIR" "$RESOURCES_DIR" "$HELPERS_DIR"
 cp "$ROOT_DIR/.build/debug/$APP_NAME" "$MACOS_DIR/$APP_NAME"
+# The diffy CLI. Built as diffy-cli (diffy would clash with Diffy on a case-insensitive
+# volume) and kept out of Contents/MacOS for the same reason.
+cp "$ROOT_DIR/.build/debug/diffy-cli" "$HELPERS_DIR/diffy"
 
 if [[ -f "$ROOT_DIR/Resources/Diffy.icns" ]]; then
   cp "$ROOT_DIR/Resources/Diffy.icns" "$RESOURCES_DIR/Diffy.icns"
@@ -91,7 +97,7 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.14.0</string>
+  <string>0.15.0</string>
   <key>CFBundleVersion</key>
   <string>1</string>
   <key>LSMinimumSystemVersion</key>
@@ -103,12 +109,16 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
 PLIST
 
 clean_code_signing_xattrs "$APP_DIR"
+codesign --force --sign - "$HELPERS_DIR/diffy" >/dev/null
 if ! codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>/dev/null; then
   clean_code_signing_xattrs "$APP_DIR"
   codesign --force --deep --sign - "$APP_DIR" >/dev/null
 fi
 
 case "${1:-}" in
+  --bundle-only)
+    echo "Built $APP_DIR (CLI: $HELPERS_DIR/diffy)"
+    ;;
   --verify)
     /usr/bin/open -n "$APP_DIR"
     sleep 1
