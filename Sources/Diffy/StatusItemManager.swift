@@ -49,6 +49,14 @@ final class StatusItemManager: NSObject {
             .store(in: &cancellables)
     }
 
+    /// The `diffy` CLI can add, hide or reorder groups while a popover is open; a popover must
+    /// not outlive the status item it hangs from.
+    private func closePopoverBeforeRemoving(_ item: GroupStatusItem) {
+        if item.popover.isShown {
+            item.popover.close()
+        }
+    }
+
     private func update(
         groups: [RepositoryGroup],
         repositories: [RepositoryConfig],
@@ -67,6 +75,7 @@ final class StatusItemManager: NSObject {
                 let removed = Set(groupOrder).subtracting(desiredOrder)
                 for id in removed {
                     if let item = items[id] {
+                        closePopoverBeforeRemoving(item)
                         NSStatusBar.system.removeStatusItem(item.statusItem)
                         items.removeValue(forKey: id)
                     }
@@ -74,6 +83,7 @@ final class StatusItemManager: NSObject {
                 }
             } else {
                 for (id, item) in items {
+                    closePopoverBeforeRemoving(item)
                     NSStatusBar.system.removeStatusItem(item.statusItem)
                     cancelPlacementCheck(id)
                 }
