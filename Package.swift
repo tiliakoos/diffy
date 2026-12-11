@@ -9,6 +9,9 @@ let package = Package(
     ],
     products: [
         .executable(name: "Diffy", targets: ["Diffy"]),
+        // Built as diffy-cli: a product named diffy would collide with Diffy on a
+        // case-insensitive volume. The bundle scripts copy it to Contents/Helpers/diffy.
+        .executable(name: "diffy-cli", targets: ["DiffyCLI"]),
         .library(name: "DiffyCore", targets: ["DiffyCore"])
     ],
     dependencies: [
@@ -26,6 +29,10 @@ let package = Package(
                 .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])
             ]
         ),
+        .executableTarget(
+            name: "DiffyCLI",
+            dependencies: ["DiffyCore"]
+        ),
         .testTarget(
             name: "DiffyCoreTests",
             dependencies: ["DiffyCore"]
@@ -33,6 +40,10 @@ let package = Package(
         .testTarget(
             name: "DiffyTests",
             dependencies: ["Diffy"]
+        ),
+        .testTarget(
+            name: "DiffyCLITests",
+            dependencies: ["DiffyCLI"]
         )
     ]
 )
