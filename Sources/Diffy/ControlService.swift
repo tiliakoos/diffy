@@ -251,7 +251,9 @@ final class ControlService {
         case .removeRepositories:
             store.removeGroup(group.id, mode: .deleteRepos)
             return ChangeReport(
-                message: "Removed group \"\(group.name)\" and stopped tracking its \(count) \(count == 1 ? "repository" : "repositories"). Nothing on disk changed.",
+                message: count == 0
+                    ? "Removed group \"\(group.name)\"."
+                    : "Removed group \"\(group.name)\" and stopped tracking its \(count) \(count == 1 ? "repository" : "repositories"). Nothing on disk changed.",
                 groups: groupInfos()
             )
         }
