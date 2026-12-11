@@ -4,8 +4,8 @@ import XCTest
 @testable import DiffyCLI
 
 final class CommandLineParserTests: XCTestCase {
-    private let inRepo = CommandLineParser(cwd: "/Users/me/code/app/Sources", currentRepository: "/Users/me/code/app")
-    private let outside = CommandLineParser(cwd: "/Users/me", currentRepository: nil)
+    private let inRepo = CommandLineParser(cwd: "/Users/me/code/app/Sources", currentRepository: "/Users/me/code/app", workingTreeRoot: { _ in nil })
+    private let outside = CommandLineParser(cwd: "/Users/me", currentRepository: nil, workingTreeRoot: { _ in nil })
 
     private func request(_ arguments: [String], parser: CommandLineParser? = nil) throws -> ControlCommand {
         let parsed = try (parser ?? inRepo).parse(arguments)
@@ -47,6 +47,16 @@ final class CommandLineParserTests: XCTestCase {
         XCTAssertEqual(inRepo.repositoryRef("/opt/x/"), .path("/opt/x"))
         XCTAssertEqual(inRepo.repositoryRef("~/notes"), .path(NSString(string: "~/notes").expandingTildeInPath))
         XCTAssertEqual(inRepo.repositoryRef("api"), .name("api"))
+    }
+
+    func testPathArgumentsMoveUpToTheirWorkingTreeRoot() throws {
+        let parser = CommandLineParser(cwd: "/Users/me/code/app/Sources", currentRepository: "/Users/me/code/app") { path in
+            path.hasPrefix("/Users/me/code/app") ? "/Users/me/code/app" : nil
+        }
+        XCTAssertEqual(parser.repositoryRef("."), .path("/Users/me/code/app"))
+        XCTAssertEqual(parser.repositoryRef("../../api"), .path("/Users/me/code/api"), "not in a working tree: kept as given")
+        XCTAssertEqual(try request(["repo", "add", "."], parser: parser), .addRepository(path: "/Users/me/code/app", destination: .newGroup(name: nil), name: nil))
+        XCTAssertEqual(try request(["worktree", "restore", "./gone"], parser: parser), .restoreWorktree(path: "/Users/me/code/app/Sources/gone"), "restore takes the path as given")
     }
 
     func testGroupCommands() throws {

@@ -33,6 +33,8 @@ struct CommandLineParser {
     let cwd: String
     /// The working tree containing `cwd`, if any.
     let currentRepository: String?
+    /// Finds the working tree a path is in, so `.` from a subfolder means the repository.
+    var workingTreeRoot: (String) -> String? = { WorkingTreeRoot.containing($0) }
 
     func parse(_ arguments: [String]) throws -> ParsedCommandLine {
         var tokens = Tokens(arguments)
@@ -179,7 +181,7 @@ struct CommandLineParser {
         case "add":
             let destination = try destination(&tokens, topic: "repo add") ?? .newGroup(name: nil)
             let name = try tokens.takeValue("--name")
-            guard let path = tokens.nextPositional().map(absolute) ?? currentRepository else {
+            guard let path = tokens.nextPositional().map(repositoryPath) ?? currentRepository else {
                 throw UsageError(message: "Not inside a git repository; pass the path to add.", topic: "repo add")
             }
             try tokens.finish(topic: "repo add")
@@ -284,9 +286,15 @@ struct CommandLineParser {
 
     func repositoryRef(_ argument: String) -> RepositoryRef {
         if argument == "." || argument == ".." || argument.contains("/") || argument.hasPrefix("~") {
-            return .path(absolute(argument))
+            return .path(repositoryPath(argument))
         }
         return .name(argument)
+    }
+
+    /// An absolute path, moved up to the root of the working tree it is in.
+    func repositoryPath(_ argument: String) -> String {
+        let path = absolute(argument)
+        return workingTreeRoot(path) ?? path
     }
 
     private func hereRepository(topic: String) throws -> RepositoryRef {
