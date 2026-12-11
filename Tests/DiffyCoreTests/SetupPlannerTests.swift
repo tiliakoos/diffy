@@ -47,7 +47,8 @@ final class SetupPlannerTests: XCTestCase {
         XCTAssertEqual(added.recentCommitLimit, 12)
         XCTAssertEqual(plan.repositories.count, repositories.count + 1)
         XCTAssertTrue(plan.changes.contains("Create group \"Clients\""))
-        XCTAssertTrue(plan.changes.contains("Add /tmp/plan/new-client to \"Clients\" as Client"))
+        XCTAssertTrue(plan.changes.contains("Add /tmp/plan/new-client to \"Clients\""))
+        XCTAssertTrue(plan.changes.contains("Open Client files with command:code {path}"), "a new row's editor command shows in the plan")
     }
 
     func testMovingARepositoryTakesItsWorktreesAlong() throws {
@@ -158,5 +159,8 @@ final class SetupPlannerTests: XCTestCase {
         XCTAssertTrue(error(SetupDocument(groups: [SetupGroup(name: "A", color: "nope")]))?.hasPrefix("In group \"A\":") == true)
         XCTAssertTrue(error(SetupDocument(groups: [SetupGroup(name: "A", repositories: [SetupRepository(path: "/x"), SetupRepository(path: "/x/")])]))?.contains("twice") == true)
         XCTAssertTrue(error(SetupDocument(version: 2, groups: []))?.contains("version 2") == true)
+        XCTAssertTrue(error(SetupDocument(groups: [SetupGroup(name: "A\u{1B}[2J")]))?.contains("control characters") == true)
+        XCTAssertTrue(error(SetupDocument(groups: [SetupGroup(name: "A", repositories: [SetupRepository(path: "/x", name: "a\rb")])]))?.contains("control characters") == true)
+        XCTAssertTrue(error(SetupDocument(groups: [SetupGroup(name: "A", repositories: [SetupRepository(path: "/x", editor: "command:rm\n")])]))?.contains("control characters") == true)
     }
 }

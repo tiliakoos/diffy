@@ -61,7 +61,7 @@ public enum ColorSpec {
 public enum LabelSpec {
     /// The label text, nil to clear (`none` or empty).
     public static func text(_ value: String) throws -> String? {
-        let trimmed = value.trimmingCharacters(in: .whitespaces)
+        let trimmed = try TextSpec.plain(value, what: "A label").trimmingCharacters(in: .whitespaces)
         if trimmed.isEmpty || trimmed.lowercased() == "none" { return nil }
         guard trimmed.count <= 2 else {
             throw ControlError(.invalid, "A label is one or two characters, or one emoji; \"\(trimmed)\" is \(trimmed.count).")
@@ -120,14 +120,26 @@ public enum EditorSpec {
         if trimmed.hasPrefix("app:") {
             let id = String(trimmed.dropFirst(4)).trimmingCharacters(in: .whitespaces)
             guard !id.isEmpty else { throw ControlError(.invalid, "app: needs a bundle id, like app:com.microsoft.VSCode.") }
-            return .appBundleIdentifier(id)
+            return .appBundleIdentifier(try TextSpec.plain(id, what: "A bundle id"))
         }
         if trimmed.hasPrefix("command:") {
             let command = String(trimmed.dropFirst(8)).trimmingCharacters(in: .whitespaces)
             guard !command.isEmpty else { throw ControlError(.invalid, "command: needs a shell command, like command:code {path}.") }
-            return .command(command)
+            return .command(try TextSpec.plain(command, what: "An editor command"))
         }
         throw ControlError(.invalid, "Editor is default, app:<bundle id> or command:<shell command> ({path} and {repo} are filled in).")
+    }
+}
+
+/// Free text from the CLI or a setup file (names, labels, paths, editor commands). Control
+/// characters are refused so nothing can rewrite the terminal when a plan or status is shown.
+public enum TextSpec {
+    public static func plain(_ value: String, what: String) throws -> String {
+        let hasControl = value.unicodeScalars.contains { $0.properties.generalCategory == .control || $0 == "\u{2028}" || $0 == "\u{2029}" }
+        guard !hasControl else {
+            throw ControlError(.invalid, "\(what) can't contain control characters or line breaks.")
+        }
+        return value
     }
 }
 

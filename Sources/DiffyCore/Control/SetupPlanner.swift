@@ -79,11 +79,12 @@ public enum SetupPlanner {
                         path: path,
                         groupID: groupID
                     )
-                    _ = try update(&row, from: setupRepository)
+                    let fieldLines = try update(&row, from: setupRepository)
                     repositories.append(row)
                     added.append(row)
                     listed.append(row.id)
-                    changes.append("Add \(path) to \"\(name)\"" + (row.displayName != URL(fileURLWithPath: path).lastPathComponent ? " as \(row.displayName)" : ""))
+                    changes.append("Add \(path) to \"\(name)\"")
+                    changes += fieldLines
                 }
             }
             listedRepositoryIDs[groupID] = listed
@@ -132,12 +133,14 @@ public enum SetupPlanner {
         var groupNames = Set<String>()
         var paths = Set<String>()
         for group in document.groups {
-            let name = group.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = try TextSpec.plain(group.name, what: "A group name").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty else { throw ControlError(.invalid, "Every group needs a name.") }
             guard groupNames.insert(ControlSelection.folded(name)).inserted else {
                 throw ControlError(.invalid, "The file lists the group \"\(name)\" twice.")
             }
             for repository in group.repositories {
+                _ = try TextSpec.plain(repository.path, what: "A repository path")
+                _ = try TextSpec.plain(repository.name ?? "", what: "A repository name")
                 let path = expanded(repository.path)
                 guard path.hasPrefix("/") else {
                     throw ControlError(.invalid, "Repository paths must be absolute (or start with ~): \"\(repository.path)\" in \"\(name)\".")
