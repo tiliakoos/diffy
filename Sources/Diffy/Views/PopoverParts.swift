@@ -1,6 +1,43 @@
 import DiffyCore
 import SwiftUI
 
+struct CheckoutLabel: View {
+    let repository: RepositoryConfig
+    let branch: BranchInfo?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 5) {
+                if repository.parentRepositoryID != nil {
+                    Image(systemName: "arrow.triangle.branch").foregroundStyle(.secondary)
+                }
+                Text(repository.displayName)
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            if let text = branchLabel(distinctBranch(branch, for: repository)) {
+                BranchLabel(text: text)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: repository.parentRepositoryID == nil ? 46 : 34, alignment: .leading)
+    }
+}
+
+struct BranchLabel: View {
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "arrow.triangle.branch").accessibilityHidden(true)
+            Text(text).lineLimit(1).truncationMode(.middle)
+        }
+        .font(.system(size: 11))
+        .foregroundStyle(.secondary)
+        .help(text)
+    }
+}
+
 /// Small section title inside the popover: "Conflicts", "Staged", "Not pushed".
 struct SectionTitle: View {
     let title: String
@@ -15,7 +52,7 @@ struct SectionTitle: View {
                 Text(count).fontWeight(.regular).foregroundStyle(.tertiary).monospacedDigit()
             }
         }
-        .font(.caption.weight(.semibold))
+        .font(.system(size: 11, weight: .medium))
         .padding(.horizontal, 8)
         .padding(.top, 7)
         .padding(.bottom, 2)
@@ -29,7 +66,7 @@ struct StatusWord: View {
     var body: some View {
         if let word = Self.word(for: status) {
             Text(word)
-                .font(.caption2.weight(status == "!" ? .semibold : .regular))
+                .font(.system(size: 11, weight: status == "!" ? .medium : .regular))
                 .foregroundStyle(status == "!" ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
                 .fixedSize()
         }
@@ -63,14 +100,18 @@ struct FileCounts: View {
                 Text(hidesZero ? "binary" : "Binary").font(.caption).foregroundStyle(.secondary)
             } else if isTooLarge {
                 Text(hidesZero ? "large" : "Large").font(.caption).foregroundStyle(.secondary)
+            } else if hidesZero {
+                HStack(spacing: 6) {
+                    lane(added, sign: "+", color: colors.additionColor)
+                    lane(removed, sign: "−", color: colors.removalColor)
+                }
+                .font(.system(size: 11))
+                .monospacedDigit()
+                .help("+\(added.formatted()) / −\(removed.formatted())")
             } else {
-                HStack(spacing: 5) {
-                    if !hidesZero || added > 0 {
-                        Text("+\(added.formatted(.number))").foregroundStyle(colors.additionColor)
-                    }
-                    if !hidesZero || removed > 0 {
-                        Text("\u{2212}\(removed.formatted(.number))").foregroundStyle(colors.removalColor)
-                    }
+                HStack(spacing: 7) {
+                    Text("+\(added.formatted(.number))").foregroundStyle(colors.additionColor)
+                    Text("−\(removed.formatted(.number))").foregroundStyle(colors.removalColor)
                 }
                 .font(.caption)
                 .monospacedDigit()
@@ -79,33 +120,19 @@ struct FileCounts: View {
         // Counts never wrap or truncate; the text beside them gives way instead.
         .fixedSize()
     }
-}
 
-/// Actions that appear on hover over the end of a row's dim text, so the numbers never move.
-/// The fade lets them sit on top of a long folder or branch name.
-struct HoverActions<Content: View>: View {
-    /// The row under it has the hover fill, so the fade matches it.
-    var isOnFill = false
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        HStack(spacing: 1) { content }
-            .padding(.leading, 14)
-            .background {
-                ZStack {
-                    Color(nsColor: .windowBackgroundColor)
-                    if isOnFill { Color.primary.opacity(0.06) }
-                }
-                .mask(
-                    LinearGradient(
-                        stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.45)],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                )
-            }
+    @ViewBuilder
+    private func lane(_ value: Int, sign: String, color: Color) -> some View {
+        if value > 0 {
+            Text(sign + BadgeRenderer.countText(value))
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(width: 46, alignment: .trailing)
+        }
     }
 }
+
 
 /// A changed file's name and folder, its status word and its counts. Used by working-tree rows
 /// and by a commit's file list.
@@ -129,6 +156,11 @@ struct ChangeRowLabel<Actions: View>: View {
                     .foregroundStyle(status == "D" ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
                     .lineLimit(1)
                     .layoutPriority(1) // name first: the folder truncates before the file name does
+                StatusWord(status: status)
+                if isBinary || isTooLarge {
+                    Text(isBinary ? "binary" : "large")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize()
+                }
                 let folder = (path as NSString).deletingLastPathComponent
                 if !folder.isEmpty {
                     Text(folder)
@@ -139,18 +171,13 @@ struct ChangeRowLabel<Actions: View>: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(alignment: .trailing) {
-                if showsActions {
-                    HoverActions(isOnFill: true) { actions }
-                }
+            if showsActions {
+                HStack(spacing: 1) { actions }.fixedSize()
             }
             if showsCopied {
                 CopiedLabel()
-            } else {
-                StatusWord(status: status)
-                if added + removed > 0 || isBinary || isTooLarge {
-                    FileCounts(added: added, removed: removed, isBinary: isBinary, isTooLarge: isTooLarge, hidesZero: true, colors: colors)
-                }
+            } else if added + removed > 0 && !isBinary && !isTooLarge {
+                FileCounts(added: added, removed: removed, isBinary: false, hidesZero: true, colors: colors)
             }
         }
     }
@@ -224,7 +251,7 @@ struct RowActionButton: View {
 struct CopiedLabel: View {
     var body: some View {
         Label("Copied", systemImage: "checkmark")
-            .font(.caption)
+            .font(.system(size: 11))
             .foregroundStyle(.green)
             .transition(.opacity)
             .fixedSize()
@@ -239,7 +266,7 @@ struct UpstreamLine: View {
     var body: some View {
         HStack(spacing: 8) {
             Rectangle().fill(.separator).frame(height: 1)
-            Text(title).font(.caption2).foregroundStyle(.tertiary).lineLimit(1).fixedSize()
+            Text(title).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
             Rectangle().fill(.separator).frame(height: 1)
         }
         .padding(.horizontal, 8)
@@ -248,19 +275,18 @@ struct UpstreamLine: View {
     }
 }
 
-/// The guide line that worktrees hang off, left of their rows.
 struct WorktreeGuide: ViewModifier {
+    let expanded: Bool
+
     func body(content: Content) -> some View {
         content
             .padding(.leading, 12)
             .overlay(alignment: .leading) {
-                Rectangle()
-                    .fill(.separator)
-                    .frame(width: 1)
-                    .padding(.leading, 6)
-                    .padding(.bottom, 6)
+                if expanded {
+                    Rectangle().fill(.separator).frame(width: 1).padding(.leading, 8)
+                }
             }
-            .padding(.leading, 8)
+            .padding(.bottom, 4)
     }
 }
 
@@ -334,7 +360,7 @@ struct MenuRow: View {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(isHovering ? Color.accentColor : Color.clear)
         )
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 8)
         .onHover { isHovering = $0 }
     }
 }
@@ -352,14 +378,14 @@ struct DisclosureRow: View {
             HStack(spacing: 6) {
                 // Snaps, never animates: the popover resizes to its content (see PopoverView).
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
+                    .font(.system(size: 11, weight: .medium))
                     .rotationEffect(.degrees(isExpanded ? 90 : 0))
                 Text(title)
                 Spacer(minLength: 0)
             }
-            .font(.caption)
+            .font(.system(size: 11))
             .foregroundStyle(.secondary)
-            .frame(height: 22)
+            .frame(height: 26)
             .padding(.horizontal, 8)
             .contentShape(Rectangle())
         }

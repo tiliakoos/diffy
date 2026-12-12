@@ -104,13 +104,13 @@ final class StatusItemManager: NSObject {
             var removed = 0
             var errorCount = 0
             for repo in visibleRepos {
-                if let summary = summaries[repo.id] {
+                if let raw = summaries[repo.id] {
+                    let summary = interface == .modern ? raw.menuSummary : raw
                     added += summary.addedLines
                     removed += summary.removedLines
                     if summary.errorMessage != nil { errorCount += 1 }
                 }
             }
-
             let displayName = group.name.isEmpty ? "Diffy" : group.name
             let hasError = errorCount > 0
             let newState = BadgeState(
@@ -141,8 +141,12 @@ final class StatusItemManager: NSObject {
                     if errorCount > 0 {
                         tip += " (\(errorCount) with errors)"
                     }
+                    let counts = if added + removed > 0 {
+                        "\(added) lines added, \(removed) removed"
+                    } else {
+                        "no line changes"
+                    }
                     button.toolTip = tip
-                    let counts = added == 0 && removed == 0 ? "no changes" : "\(added) lines added, \(removed) removed"
                     button.setAccessibilityLabel("\(displayName), \(counts)" + (hasError ? ", \(errorCount) with errors" : ""))
                     // The first render has no placed frame to compare against.
                     if item.lastBadgeState != nil, let frameBefore {
@@ -407,6 +411,36 @@ enum StatusItemPlacement {
         func isPlaced(_ frame: CGRect) -> Bool { frame.height > 0 && frame.origin != .zero }
         guard isPlaced(before), isPlaced(after) else { return false }
         return abs(after.width - before.width) >= tolerance && abs(after.minX - before.minX) < tolerance
+    }
+}
+
+enum MenuFiles {
+    static func includes(path: String, isBinary: Bool) -> Bool {
+        guard !isBinary else { return false }
+        return !path.split(separator: "/").dropLast().contains {
+            $0 == "build" || $0 == ".build" || $0 == "dist" || $0 == "DerivedData"
+        }
+    }
+}
+
+extension ChangedFileSummary {
+    var isVisibleInMenu: Bool {
+        displayStatus == "!" || MenuFiles.includes(path: path, isBinary: isBinary)
+    }
+}
+
+extension RepoDiffSummary {
+    /// Keep the raw Git results intact for the CLI and Classic interface.
+    var menuSummary: Self {
+        var result = self
+        result.stagedFiles = stagedFiles.filter(\.isVisibleInMenu)
+        result.unstagedFiles = unstagedFiles.filter(\.isVisibleInMenu)
+        if result.stagedFiles.count != stagedFiles.count || result.unstagedFiles.count != unstagedFiles.count {
+            let files = result.stagedFiles + result.unstagedFiles
+            result.addedLines = files.reduce(0) { $0 + $1.addedLines }
+            result.removedLines = files.reduce(0) { $0 + $1.removedLines }
+        }
+        return result
     }
 }
 
