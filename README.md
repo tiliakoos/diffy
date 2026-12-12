@@ -8,14 +8,17 @@ A small native macOS menu bar app that shows live working-tree diff stats for yo
 
 ![Diffy's menu-bar badges](assets/readme/menu-bar-status.png)
 
-![Diffy's popover for a group of repositories](assets/readme/menu-bar-breakdown.png)
+<p>
+  <img src="assets/readme/menu-bar-breakdown.png" width="49%" alt="Diffy's popover: changed files per repository and worktree">
+  <img src="assets/readme/menu-bar-history.png" width="49%" alt="Diffy's History: a repository's recent commits, unpushed ones marked">
+</p>
 
 ## Features
 
-- **Groups**: each group of repositories gets its own menu-bar badge with its combined `+added / −removed` lines, its own colour and an optional label. `±` means everything is clean.
-- **Popover**: click a badge to see what changed. Clean repositories take one line; changed ones list their files with status (new, deleted, renamed, conflict) and counts. Click a file to open it in your editor.
-- **Worktrees**: linked worktrees are discovered automatically and shown under their repository. Clean ones at the end of the list fold away. You can track a worktree separately, stop tracking it, or remove it.
-- **History**: recent commits per repository, with unpushed commits marked and the upstream shown as a divider. Diffy never fetches.
+- **Groups**: each group of repositories gets its own menu-bar badge, a pill in the group's colour with its combined `+added / −removed` lines and an optional label. `±` means everything is clean. You learn the colours, so the badge needs no name.
+- **Changes**: click a badge to see what changed. Each repository gets its own card with its branch and counts; changed ones list their files with status (new, deleted, renamed, conflict) and counts in aligned columns. Click a file to open it in your editor. Binary files and build output (`build/`, `.build/`, `dist/`, `DerivedData/`) are left out of the popover and the badge unless they conflict; `diffy status` still lists them.
+- **Worktrees**: linked worktrees are discovered automatically and shown inside their repository's card on a guide line. Clean ones at the end of the list fold away. You can track a worktree separately, stop tracking it, or remove it.
+- **History →**: one level at a time: repositories (what isn't pushed), then a repository's commits (unpushed ones marked, the upstream as a divider), then a commit's files. ← goes back. Diffy never fetches.
 - **Your order**: drag repositories and worktrees to reorder them, in the popover or the Diffy window.
 - **Diffy window** (⌘O): manage groups, colours, labels, editors and repositories. Right-click a badge to add a repository, open Settings or hide the badge.
 - **`diffy` command**: everything the window does, from a terminal or a coding agent. See below.

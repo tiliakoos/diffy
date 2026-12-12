@@ -2,26 +2,24 @@ import AppKit
 import DiffyCore
 import SwiftUI
 
-/// The menu-bar popover: a header with the group's totals, a Changes / History control, then a
-/// compact list. Anything with nothing to report takes one line; changed repositories list their
-/// files underneath; worktrees hang off their parent. 340 pt wide like Apple's own menu extras.
+/// Changes and history share the same checkout order and row geometry.
 struct PopoverView: View {
     @ObservedObject var store: DiffyStore
     let groupID: UUID
     let onOpenWindow: () -> Void
     let onClose: () -> Void
 
-    private enum Segment: Hashable {
+    private enum Segment: Equatable {
         case changes
         case history
+        case commits(UUID)
+        case files(UUID, RecentCommitSummary)
     }
 
     @State private var segment: Segment = .changes
     @State private var shownFileLimits: [UUID: Int] = [:]
     /// Open worktree folds, keyed by segment and parent.
     @State private var openFolds: Set<String> = []
-    /// The one repository whose commits are open in a group's History.
-    @State private var openHistory: UUID?
     @State private var copiedKey: String?
     @State private var pendingWorktreeRemoval: UUID?
     @State private var hoveredRow: UUID?
@@ -34,9 +32,7 @@ struct PopoverView: View {
     @State private var scrollPosition = ScrollPosition()
     @State private var autoScroll = 0
 
-    /// Space between top-level repositories. Worktrees inside a family sit flush.
-    private static let blockSpacing: CGFloat = 4
-    private static let plattersSpace = "popoverPlatters"
+    nonisolated private static let plattersSpace = "popoverPlatters"
     private static let viewportSpace = "popoverViewport"
     /// How close to the top or bottom edge a drag starts scrolling the list.
     private static let autoScrollEdge: CGFloat = 28
@@ -53,32 +49,33 @@ struct PopoverView: View {
             if let editorError = store.lastEditorError {
                 editorErrorBanner(editorError)
             }
-            if !repositories.isEmpty {
-                Picker("", selection: $segment) {
-                    Text("Changes").tag(Segment.changes)
-                    Text("History").tag(Segment.history)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 170)
-                .padding(.top, 6)
-                .padding(.bottom, 4)
-            }
             content
-            Divider()
-                .padding(.horizontal, 14)
-                .padding(.vertical, 5)
             MenuRow(title: "Open Diffy", shortcut: "⌘O", action: onOpenWindow)
                 .keyboardShortcut("o", modifiers: .command)
+                .padding(.top, 6)
         }
         .padding(.bottom, 6)
-        .frame(width: 340)
+        .frame(width: 356)
+        .font(.system(size: 12))
         .background(Color(nsColor: .windowBackgroundColor))
+        .onChange(of: segment) {
+            scrollPosition.scrollTo(edge: .top)
+            copiedKey = nil
+        }
+        .onChange(of: repositories.map(\.id)) { _, ids in
+            switch segment {
+            case .commits(let id), .files(let id, _):
+                if !ids.contains(id) { segment = ids.count > 1 ? .history : .changes }
+            case .history:
+                if ids.count < 2 { segment = .changes }
+            case .changes: break
+            }
+        }
         .onExitCommand {
             if reorder != nil {
                 cancelReorder()
             } else {
-                onClose()
+                goBack()
             }
         }
         .task(id: copiedKey) {
@@ -115,10 +112,6 @@ struct PopoverView: View {
         store.groups.first { $0.id == groupID }
     }
 
-    private var groupIndex: Int {
-        store.groups.firstIndex { $0.id == groupID } ?? 0
-    }
-
     private var repositories: [RepositoryConfig] {
         store.orderedRepositories(in: groupID, includeHidden: false)
     }
@@ -137,10 +130,6 @@ struct PopoverView: View {
 
     private var colors: DiffColors {
         group?.diffColors ?? .default
-    }
-
-    private var lastChange: Date? {
-        repositories.compactMap { store.summaries[$0.id]?.refreshedAt }.max()
     }
 
     /// A repository's files split for display. A conflicted file shows up as both staged and
@@ -173,7 +162,8 @@ struct PopoverView: View {
 
     private func isClean(_ repository: RepositoryConfig) -> Bool {
         guard let summary = store.summaries[repository.id], summary.errorMessage == nil else { return false }
-        return summary.stagedFiles.isEmpty && summary.unstagedFiles.isEmpty
+        return !summary.stagedFiles.contains(where: \.isVisibleInMenu)
+            && !summary.unstagedFiles.contains(where: \.isVisibleInMenu)
     }
 
     private func isAllPushed(_ repository: RepositoryConfig) -> Bool {
@@ -208,84 +198,49 @@ struct PopoverView: View {
 
     // MARK: - Header
 
+    private func goBack() {
+        switch segment {
+        case .changes: onClose()
+        case .history: segment = .changes
+        case .commits: segment = singleRepository == nil ? .history : .changes
+        case .files(let id, _): segment = .commits(id)
+        }
+    }
+
     private var header: some View {
-        let totals = store.aggregateVisibleTotals(groupID: groupID)
-        let single = singleRepository
-        let readable = repositories.compactMap { store.summaries[$0.id] }.filter { $0.errorMessage == nil }
-        let files = readable.flatMap { split($0).all }
-        let errorCount = repositories.filter { store.summaries[$0.id]?.errorMessage != nil }.count
-        let groupName = group?.name ?? ""
+        let name = singleRepository?.displayName ?? group?.name ?? ""
+        let title = name.isEmpty ? "Diffy" : name
+        return HStack(spacing: 12) {
+            switch segment {
+            case .changes:
+                Text(title).fontWeight(.semibold).lineLimit(1)
+                Spacer(minLength: 0)
+                Button("History →") {
+                    segment = singleRepository.map { .commits($0.id) } ?? .history
+                }
+                .opacity(repositories.isEmpty ? 0 : 1)
+                .disabled(repositories.isEmpty)
+                .fixedSize()
+            case .history:
+                backHeader("Changes", title: "History", context: title)
+            case .commits:
+                backHeader(singleRepository == nil ? "Repositories" : "Changes", title: "Commits", context: title)
+            case .files(let id, _):
+                backHeader("Commits", title: "Files", context: repositories.first { $0.id == id }?.displayName ?? title)
+            }
+        }
+        .buttonStyle(.link)
+        .padding(.horizontal, 16)
+        .frame(height: 46)
+    }
 
-        var meta: [(text: String, isWarning: Bool)] = []
-        if let single {
-            if let branch = branchLabel(store.summaries[single.id]?.branch) {
-                meta.append((branch, false))
-            }
-            if !files.isEmpty {
-                meta.append((files.count == 1 ? "1 file" : "\(files.count.formatted(.number)) files", false))
-            }
-        } else if !repositories.isEmpty {
-            let count = topLevel.count
-            meta.append((count == 1 ? "1 repository" : "\(count) repositories", false))
-            if errorCount > 0 {
-                meta.append(("\(errorCount) can\u{2019}t be read", true))
-            }
-        }
-        if let lastChange, Date().timeIntervalSince(lastChange) >= 60 {
-            meta.append(("Changed \(compactAge(since: lastChange)) ago", false))
-        }
-
-        return VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 7) {
-                if let group, single == nil {
-                    GroupTile(group: group, index: groupIndex, size: 20)
-                }
-                Text(single?.displayName ?? (groupName.isEmpty ? "Diffy" : groupName))
-                    .font(.system(size: 15, weight: .semibold))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer(minLength: 8)
-                if repositories.isEmpty || errorCount == repositories.count {
-                    EmptyView()
-                } else if totals.added + totals.removed > 0 {
-                    HStack(spacing: 9) {
-                        if totals.added > 0 {
-                            Text("+\(totals.added.formatted(.number))").foregroundStyle(colors.additionColor)
-                        }
-                        if totals.removed > 0 {
-                            Text("\u{2212}\(totals.removed.formatted(.number))").foregroundStyle(colors.removalColor)
-                        }
-                    }
-                    .font(.system(size: 15, weight: .semibold))
-                    .monospacedDigit()
-                    .fixedSize()
-                } else if !files.isEmpty {
-                    let binary = files.allSatisfy(\.isBinary)
-                    Text(files.count == 1 ? (binary ? "1 binary file" : "1 file") : "\(files.count) \(binary ? "binary files" : "files")")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .fixedSize()
-                } else if readable.count == repositories.count - errorCount {
-                    Label("Clean", systemImage: "checkmark")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .fixedSize()
-                }
-            }
-            if !meta.isEmpty {
-                meta.enumerated().reduce(Text("")) { line, part in
-                    line
-                        + (part.offset > 0 ? Text("  \u{00B7}  ").foregroundStyle(.tertiary) : Text(""))
-                        + Text(part.element.text).foregroundStyle(part.element.isWarning ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.secondary))
-                }
-                .font(.caption)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.top, 12)
-        .padding(.bottom, 2)
+    @ViewBuilder
+    private func backHeader(_ destination: String, title: String, context: String) -> some View {
+        Button("← \(destination)", action: goBack)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        Text(title).fontWeight(.semibold).fixedSize()
+        Text(context).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
     private func editorErrorBanner(_ message: String) -> some View {
@@ -332,15 +287,16 @@ struct PopoverView: View {
         } else {
             let fades = scrollMetrics.content - scrollMetrics.offset - scrollMetrics.viewport > 4
             ScrollView {
-                VStack(alignment: .leading, spacing: Self.blockSpacing) {
+                VStack(alignment: .leading, spacing: 0) {
                     switch segment {
                     case .changes: changes
                     case .history: history
+                    case .commits(let id): commitList(id)
+                    case .files(let id, let commit): commitList(id, selected: commit)
                     }
                 }
                 .coordinateSpace(.named(Self.plattersSpace))
-                .padding(.horizontal, 6)
-                .padding(.vertical, 4)
+                .padding(.horizontal, 8)
             }
             .scrollIndicators(.never)
             .scrollPosition($scrollPosition)
@@ -375,7 +331,12 @@ struct PopoverView: View {
     @ViewBuilder
     private var changes: some View {
         if let single = singleRepository {
-            if let summary = store.summaries[single.id] {
+            if let branch = branchLabel(store.summaries[single.id]?.branch) {
+                BranchLabel(text: branch)
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 4)
+            }
+            if let summary = store.summaries[single.id]?.menuSummary {
                 if let error = summary.errorMessage {
                     errorBox(error, in: single)
                 } else if summary.stagedFiles.isEmpty, summary.unstagedFiles.isEmpty {
@@ -397,23 +358,28 @@ struct PopoverView: View {
         }
     }
 
-    /// One top-level repository: its row, its files, then its worktrees on a guide line.
+    /// Keep the gap inside the measured drag frame so reordering moves the whole card.
+    private struct RepositoryCard: ViewModifier {
+        func body(content: Content) -> some View {
+            content
+                .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
+                .padding(.bottom, 5)
+        }
+    }
+
     private func family(_ repository: RepositoryConfig) -> some View {
         let kids = children(of: repository.id)
         let (shown, tail) = foldSplit(kids, isQuiet: isClean)
         let key = foldKey(repository.id)
         let isOpen = openFolds.contains(key)
-        let hasBody = !kids.isEmpty || !isClean(repository) && store.summaries[repository.id]?.errorMessage == nil
         return VStack(alignment: .leading, spacing: 0) {
-            repositoryRow(repository)
-            repositoryFiles(repository)
+            checkout(repository)
             if !kids.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(isOpen ? shown + tail : shown) { child in
                         reorderable(child, isChild: true) {
                             VStack(alignment: .leading, spacing: 0) {
-                                repositoryRow(child)
-                                repositoryFiles(child)
+                                checkout(child)
                             }
                         }
                     }
@@ -426,54 +392,41 @@ struct PopoverView: View {
                         }
                     }
                 }
-                .modifier(WorktreeGuide())
+                .modifier(WorktreeGuide(expanded: isOpen || !shown.isEmpty))
             }
         }
-        .padding(.bottom, hasBody ? 6 : 0)
+        .padding(.bottom, kids.isEmpty && !isClean(repository) ? 6 : 0)
+        .modifier(RepositoryCard())
     }
 
-    /// A repository on one line: name, branch, then its counts, a ✓, or what went wrong. The
-    /// drag grip and ⋯ appear on hover over the end of the dim text, so the counts never move.
-    private func repositoryRow(_ repository: RepositoryConfig) -> some View {
-        let summary = store.summaries[repository.id]
+    @ViewBuilder
+    private func checkout(_ repository: RepositoryConfig) -> some View {
+        let summary = store.summaries[repository.id]?.menuSummary
+        repositoryRow(repository, summary: summary)
+        if let summary, summary.errorMessage == nil {
+            repositoryFiles(repository, summary: summary)
+        }
+    }
+
+    private func repositoryRow(_ repository: RepositoryConfig, summary: RepoDiffSummary?) -> some View {
         let error = summary?.errorMessage
         let showsActions = reorder == nil ? hoveredRow == repository.id : reorder?.id == repository.id
         let reorderable = canReorder(repository)
         return HStack(spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(repository.displayName)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(error == nil ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .layoutPriority(1)
-                if error == nil, let detail = branchLabel(distinctBranch(summary?.branch, for: repository)) {
-                    Text(detail)
-                        .font(.caption)
+            CheckoutLabel(repository: repository, branch: error == nil ? summary?.branch : nil)
+            if showsActions {
+                if reorderable {
+                    Image(systemName: "line.3.horizontal")
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                        .frame(width: 16, height: 20)
+                        .help("Drag to reorder")
+                        .accessibilityHidden(true)
                 }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(alignment: .trailing) {
-                if showsActions {
-                    HoverActions {
-                        if reorderable {
-                            Image(systemName: "line.3.horizontal")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(.tertiary)
-                                .frame(width: 16, height: 20)
-                                .help("Drag to reorder")
-                                .accessibilityHidden(true)
-                        }
-                        repositoryMenu(repository)
-                    }
-                }
+                repositoryMenu(repository)
             }
             repositoryTrailing(repository, summary: summary)
         }
-        .frame(height: 26)
         .padding(.horizontal, 8)
         .help(error ?? "")
         .onHover { hovering in
@@ -500,25 +453,20 @@ struct PopoverView: View {
                 .foregroundStyle(.orange)
                 .fixedSize()
         } else if let summary {
-            let files = split(summary).all
-            if files.isEmpty {
+            if summary.stagedFiles.isEmpty && summary.unstagedFiles.isEmpty {
                 Image(systemName: "checkmark")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-                    .accessibilityLabel("No changes")
-            } else if summary.addedLines + summary.removedLines == 0, !files.allSatisfy(\.isBinary) {
-                Text(files.count == 1 ? "1 file" : "\(files.count) files")
-                    .font(.caption)
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
-                    .fixedSize()
-            } else {
+                    .accessibilityLabel("No changes")
+            } else if summary.addedLines + summary.removedLines > 0 {
                 FileCounts(
                     added: summary.addedLines,
                     removed: summary.removedLines,
-                    isBinary: files.allSatisfy(\.isBinary),
+                    isBinary: false,
                     hidesZero: true,
                     colors: colors
                 )
+                .fontWeight(.medium)
             }
         } else {
             ProgressView().controlSize(.mini)
@@ -528,32 +476,28 @@ struct PopoverView: View {
     /// Files under a repository in a group: the four that matter most (conflicts first, then the
     /// largest) until asked for more, then pages of 50 in Conflicts / Staged / Unstaged.
     @ViewBuilder
-    private func repositoryFiles(_ repository: RepositoryConfig) -> some View {
-        if let summary = store.summaries[repository.id], summary.errorMessage == nil {
-            let files = split(summary)
-            if files.count > 0 {
-                VStack(alignment: .leading, spacing: 0) {
-                    if let limit = shownFileLimits[repository.id] {
-                        fileSections(files, limit: limit, in: repository)
-                        pagingRow(for: repository, total: files.count)
-                    } else {
-                        let largest = (files.staged + files.unstaged)
-                            .sorted { $0.addedLines + $0.removedLines > $1.addedLines + $1.removedLines }
-                        ForEach(Array((files.conflicts + largest).prefix(Self.previewFileCount))) { file in
-                            fileRow(file, in: repository)
-                        }
-                        if files.count > Self.previewFileCount {
-                            let more = files.count - Self.previewFileCount
-                            DisclosureRow(title: more == 1 ? "1 more file" : "\(more.formatted(.number)) more files", isExpanded: false) {
-                                // Not animated: the popover resizes to the content's ideal size, and an
-                                // animated layout re-sizes it every frame, which stutters and jumps.
-                                shownFileLimits[repository.id] = Self.pageSize
-                            }
+    private func repositoryFiles(_ repository: RepositoryConfig, summary: RepoDiffSummary) -> some View {
+        let files = split(summary)
+        if files.count > 0 {
+            VStack(alignment: .leading, spacing: 0) {
+                if let limit = shownFileLimits[repository.id] {
+                    fileSections(files, limit: limit, in: repository)
+                    pagingRow(for: repository, total: files.count)
+                } else {
+                    let largest = (files.staged + files.unstaged)
+                        .sorted { $0.addedLines + $0.removedLines > $1.addedLines + $1.removedLines }
+                    ForEach(Array((files.conflicts + largest).prefix(Self.previewFileCount))) { file in
+                        fileRow(file, in: repository)
+                    }
+                    if files.count > Self.previewFileCount {
+                        let more = files.count - Self.previewFileCount
+                        DisclosureRow(title: more == 1 ? "1 more file" : "\(more.formatted(.number)) more files", isExpanded: false) {
+                            shownFileLimits[repository.id] = Self.pageSize
                         }
                     }
                 }
-                .padding(.leading, 12)
             }
+            .padding(.leading, 12)
         }
     }
 
@@ -623,7 +567,7 @@ struct PopoverView: View {
                 .font(.system(size: 18))
                 .foregroundStyle(.green)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Nothing has changed since the last commit.")
+                Text("No visible changes.")
                     .font(.callout)
                 if let last {
                     let age = compactAge(since: last.committedAt)
@@ -631,8 +575,8 @@ struct PopoverView: View {
                         Text("\u{201C}\(last.subject)\u{201D}")
                             .lineLimit(1)
                             .truncationMode(.tail)
-                        (Text(age == "now" ? "  \u{00B7}  just now  \u{00B7}  " : "  \u{00B7}  \(age) ago  \u{00B7}  ")
-                            + publicationText(last.publicationStatus))
+                        let when = age == "now" ? "just now" : "\(age) ago"
+                        Text("  ·  \(when)  ·  \(publicationText(last.publicationStatus))")
                             .fixedSize()
                     }
                     .font(.caption)
@@ -669,16 +613,9 @@ struct PopoverView: View {
 
     @ViewBuilder
     private var history: some View {
-        if let single = singleRepository {
-            if let error = store.summaries[single.id]?.errorMessage {
-                errorBox(error, in: single)
-            } else {
-                commitList(single)
-            }
-        } else {
-            ForEach(topLevel) { repository in
-                historyFamily(repository)
-            }
+        ForEach(topLevel) { repository in
+            historyFamily(repository)
+                .modifier(RepositoryCard())
         }
     }
 
@@ -703,7 +640,7 @@ struct PopoverView: View {
                         }
                     }
                 }
-                .modifier(WorktreeGuide())
+                .modifier(WorktreeGuide(expanded: isOpen || !shown.isEmpty))
             }
         }
     }
@@ -712,32 +649,39 @@ struct PopoverView: View {
     private func historyEntry(_ repository: RepositoryConfig) -> some View {
         HistoryRow(
             repository: repository,
+            branch: store.summaries[repository.id]?.branch,
             history: store.commitHistories[repository.id],
             errorTitle: store.summaries[repository.id]?.errorMessage.map { errorTitle(for: $0, in: repository) },
-            isOpen: openHistory == repository.id
-        ) {
-            // Snaps open: only one repository's commits at a time.
-            openHistory = openHistory == repository.id ? nil : repository.id
-        }
+            onOpen: { segment = .commits(repository.id) }
+        )
         .contextMenu { repositoryMenuItems(repository) }
-        .onAppear {
-            store.loadRecentCommits(repositoryID: repository.id)
-        }
-        if openHistory == repository.id, store.summaries[repository.id]?.errorMessage == nil {
-            commitList(repository)
-                .padding(.leading, 14)
-        }
+        .onAppear { store.loadRecentCommits(repositoryID: repository.id) }
     }
 
-    private func commitList(_ repository: RepositoryConfig) -> some View {
-        CommitList(
-            store: store,
-            repository: repository,
-            colors: colors,
-            copiedKey: copiedKey,
-            onCopy: copyToPasteboard,
-            onCopyPath: copyPath
-        )
+    @ViewBuilder
+    private func commitList(_ id: UUID, selected: RecentCommitSummary? = nil) -> some View {
+        if let repository = repositories.first(where: { $0.id == id }) {
+            if let error = store.summaries[id]?.errorMessage {
+                errorBox(error, in: repository)
+            } else {
+                if selected == nil {
+                    HistoryRow(repository: repository, branch: store.summaries[id]?.branch,
+                               history: store.commitHistories[id], errorTitle: nil, onOpen: nil)
+                        .contextMenu { repositoryMenuItems(repository) }
+                }
+                CommitList(
+                    store: store,
+                    repository: repository,
+                    colors: colors,
+                    copiedKey: copiedKey,
+                    onCopy: copyToPasteboard,
+                    onCopyPath: copyPath,
+                    selected: selected,
+                    onSelect: { segment = .files(id, $0) }
+                )
+                .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
+            }
+        }
     }
 
     // MARK: - Reordering
@@ -755,9 +699,9 @@ struct PopoverView: View {
             .background {
                 if isMoving {
                     // Lifted: opaque so the rows sliding beneath don't show through, with a shadow.
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(Color(nsColor: .windowBackgroundColor))
-                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.05)))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.05)))
                         .shadow(color: .black.opacity(0.22), radius: 10, y: 4)
                 }
             }
@@ -797,12 +741,11 @@ struct PopoverView: View {
             .onChanged { value in
                 guard !reorderCancelled else { return }
                 if reorder == nil {
-                    let isChild = repositories.first { $0.id == id }?.parentRepositoryID != nil
                     reorder = PlatterReorder(
                         id: id,
                         rows: visibleRows,
                         frames: platterFrames,
-                        spacing: isChild ? 0 : Self.blockSpacing,
+                        spacing: 0,
                         scrollOffset: scrollMetrics.offset
                     )
                 }

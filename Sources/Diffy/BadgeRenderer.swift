@@ -26,11 +26,7 @@ enum BadgeRenderer {
         return (Double(count) / 1000).formatted(.number.precision(.fractionLength(0...1))) + "k"
     }
 
-    /// `+1,108 / −170` with a true minus; the ± mark alone when clean. Counts are
-    /// dynamic system green and red unless the group customized them. A group with a badge
-    /// color gets it as a pill behind the text, with the ± and label in black or white,
-    /// whichever reads on it. The image is drawn through a handler so it re-renders for the
-    /// menu bar's current appearance.
+    /// Use saturated defaults on colored pills, respecting custom count colors.
     private static func modernImage(
         added: Int,
         removed: Int,
@@ -38,12 +34,17 @@ enum BadgeRenderer {
         badgeLabel: BadgeLabel?,
         hasError: Bool
     ) -> NSImage {
-        let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .medium)
-        let labelFont = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold)
-        let additionColor = colors.hasSystemDiffColors ? NSColor.systemGreen : AppColor.nsColor(hex: colors.additionHex) ?? .systemGreen
-        let removalColor = colors.hasSystemDiffColors ? NSColor.systemRed : AppColor.nsColor(hex: colors.removalHex) ?? .systemRed
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+        let labelFont = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
         let pill = colors.badgeBackgroundHex.flatMap(AppColor.nsColor(hex:))
         let markColor = pill.map(AppColor.contrastingTextColor(on:)) ?? .labelColor
+        func countColor(_ hex: String, system: NSColor, bright: String, dark: String) -> NSColor {
+            if !colors.hasSystemDiffColors { return AppColor.nsColor(hex: hex) ?? system }
+            guard pill != nil else { return system }
+            return AppColor.nsColor(hex: markColor == .white ? bright : dark) ?? system
+        }
+        let additionColor = countColor(colors.additionHex, system: .systemGreen, bright: "#45FF88", dark: "#005B2B")
+        let removalColor = countColor(colors.removalHex, system: .systemRed, bright: "#FF7979", dark: "#92001C")
         let dimColor = pill == nil ? NSColor.secondaryLabelColor : markColor.withAlphaComponent(0.75)
 
         let text = NSMutableAttributedString()
@@ -63,7 +64,7 @@ enum BadgeRenderer {
             text.append(symbolAttachment("plusminus", color: markColor, font: font))
         } else {
             text.append(NSAttributedString(string: "+\(countText(added))", attributes: [.foregroundColor: additionColor, .font: font]))
-            text.append(NSAttributedString(string: " / ", attributes: [.foregroundColor: dimColor, .font: font]))
+            text.append(NSAttributedString(string: " / ", attributes: [.foregroundColor: markColor, .font: font]))
             text.append(NSAttributedString(string: "\u{2212}\(countText(removed))", attributes: [.foregroundColor: removalColor, .font: font]))
         }
 
@@ -77,21 +78,23 @@ enum BadgeRenderer {
             text.append(labelText)
         }
 
-        let horizontalPadding: CGFloat = pill == nil ? 1 : 8
-        let verticalPadding: CGFloat = pill == nil ? 0 : 3
+        let horizontalPadding: CGFloat = pill == nil ? 1 : 9
         let textSize = text.size()
         let size = NSSize(
-            width: ceil(textSize.width) + horizontalPadding * 2,
-            height: max(18, ceil(textSize.height) + verticalPadding * 2)
+            width: max(pill == nil ? 0 : 33, ceil(textSize.width) + horizontalPadding * 2),
+            height: max(pill == nil ? 18 : 22, ceil(textSize.height))
         )
         let drawn = NSAttributedString(attributedString: text)
+        // Give the red digits contrast on saturated blue and purple backgrounds.
+        let deepen = colors.hasSystemDiffColors && markColor == .white
+        let fill = deepen ? pill?.blended(withFraction: 0.34, of: .black) ?? pill : pill
         let image = NSImage(size: size, flipped: false) { rect in
-            if let pill {
+            if let fill {
                 let capsule = rect.insetBy(dx: 0.5, dy: 1)
-                pill.withAlphaComponent(0.82).setFill()
+                fill.setFill()
                 NSBezierPath(roundedRect: capsule, xRadius: capsule.height / 2, yRadius: capsule.height / 2).fill()
             }
-            drawn.draw(at: NSPoint(x: horizontalPadding, y: floor((rect.height - textSize.height) / 2)))
+            drawn.draw(at: NSPoint(x: (rect.width - textSize.width) / 2, y: floor((rect.height - textSize.height) / 2)))
             return true
         }
         image.isTemplate = false
@@ -100,7 +103,7 @@ enum BadgeRenderer {
 
     private static func symbolAttachment(_ name: String, color: NSColor, font: NSFont) -> NSAttributedString {
         let configuration = NSImage.SymbolConfiguration(paletteColors: [color])
-            .applying(NSImage.SymbolConfiguration(pointSize: font.pointSize, weight: .semibold))
+            .applying(NSImage.SymbolConfiguration(pointSize: font.pointSize, weight: .medium))
         guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
             .withSymbolConfiguration(configuration)
         else { return NSAttributedString() }
