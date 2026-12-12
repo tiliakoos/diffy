@@ -5,15 +5,20 @@ import DiffyCore
 
 final class BadgeRendererTests: XCTestCase {
     @MainActor
-    func testPopoverCountsReserveOnlyNonzeroColumns() {
-        func width(_ added: Int, _ removed: Int) -> CGFloat {
+    func testCountsShareLanesSizedToTheCardsWidestValues() {
+        let lanes = CountLanes([(379, 350), (6, 0), (0, 1_234)])
+        func width(_ added: Int, _ removed: Int, _ lanes: CountLanes) -> CGFloat {
             NSHostingView(rootView: FileCounts(added: added, removed: removed, isBinary: false,
-                                               hidesZero: true, colors: .default)).fittingSize.width
+                                               hidesZero: true, colors: .default)
+                .environment(\.countLanes, lanes)).fittingSize.width
         }
-        let both = width(379, 350)
-        XCTAssertLessThan(width(6, 0), both)
-        XCTAssertEqual(width(6, 0), width(0, 1_234))
-        XCTAssertEqual(width(12_500, 9_999), both)
+        // Every row in a card is as wide as its lanes, whatever it holds, so the midlines line up.
+        XCTAssertEqual(width(6, 0, lanes), width(0, 1_234, lanes))
+        XCTAssertEqual(width(6, 0, lanes), width(379, 350, lanes))
+        // Lanes fit the longest count in the card, not a worst case: small numbers sit close.
+        let small = CountLanes([(2, 15), (7, 41)])
+        XCTAssertLessThan(width(2, 15, small), width(2, 15, lanes))
+        XCTAssertLessThan(small.added + small.removed, 40)
     }
 
     func testMenuIgnoresBinaryAndBuildOutputWithoutChangingGitSummary() {

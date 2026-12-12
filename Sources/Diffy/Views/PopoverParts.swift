@@ -86,6 +86,37 @@ struct StatusWord: View {
 
 /// `+a −b` for one file or repository, or "binary" / "large" when there are no line counts.
 /// With `hidesZero`, a zero side is left out ("+45", not "+45 −0").
+/// The width of the `+` and `−` columns shared by every count in one card, so the numbers
+/// centre on two common midlines. Each lane is as wide as the longest count it will hold.
+struct CountLanes: Equatable {
+    var added: CGFloat = 0
+    var removed: CGFloat = 0
+
+    init() {}
+
+    init(_ counts: [(added: Int, removed: Int)]) {
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        func width(_ sign: String, _ value: Int) -> CGFloat {
+            // Grouping makes 9,999 wider than 10k, so measure both sides of the switch.
+            let texts = [value, min(value, 9_999)].map { sign + BadgeRenderer.countText($0) }
+            return texts.map { ceil(($0 as NSString).size(withAttributes: [.font: font]).width) }.max() ?? 0
+        }
+        added = width("+", counts.map(\.added).max() ?? 0)
+        removed = width("\u{2212}", counts.map(\.removed).max() ?? 0)
+    }
+}
+
+private struct CountLanesKey: EnvironmentKey {
+    static let defaultValue = CountLanes()
+}
+
+extension EnvironmentValues {
+    var countLanes: CountLanes {
+        get { self[CountLanesKey.self] }
+        set { self[CountLanesKey.self] = newValue }
+    }
+}
+
 struct FileCounts: View {
     let added: Int
     let removed: Int
@@ -93,6 +124,9 @@ struct FileCounts: View {
     var isTooLarge = false
     var hidesZero = false
     let colors: DiffColors
+    @Environment(\.countLanes) private var lanes
+
+    static let laneGap: CGFloat = 6
 
     var body: some View {
         Group {
@@ -101,9 +135,9 @@ struct FileCounts: View {
             } else if isTooLarge {
                 Text(hidesZero ? "large" : "Large").font(.caption).foregroundStyle(.secondary)
             } else if hidesZero {
-                HStack(spacing: 6) {
-                    lane(added, sign: "+", color: colors.additionColor)
-                    lane(removed, sign: "−", color: colors.removalColor)
+                HStack(spacing: Self.laneGap) {
+                    lane(added, sign: "+", color: colors.additionColor, width: lanes.added)
+                    lane(removed, sign: "−", color: colors.removalColor, width: lanes.removed)
                 }
                 .font(.system(size: 11))
                 .monospacedDigit()
@@ -121,15 +155,14 @@ struct FileCounts: View {
         .fixedSize()
     }
 
-    @ViewBuilder
-    private func lane(_ value: Int, sign: String, color: Color) -> some View {
-        if value > 0 {
-            Text(sign + BadgeRenderer.countText(value))
-                .foregroundStyle(color)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .frame(width: 46, alignment: .trailing)
-        }
+    /// Centred in a lane as wide as the card's longest count, so every `+` shares one midline
+    /// and every `−` another, and a short count sits close to its neighbour.
+    private func lane(_ value: Int, sign: String, color: Color, width: CGFloat) -> some View {
+        Text(sign + BadgeRenderer.countText(value))
+            .foregroundStyle(color)
+            .lineLimit(1)
+            .fixedSize()
+            .frame(minWidth: width)
     }
 }
 
@@ -171,8 +204,22 @@ struct ChangeRowLabel<Actions: View>: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if showsActions {
-                HStack(spacing: 1) { actions }.fixedSize()
+            // The buttons sit over the end of the text instead of taking row width, so nothing
+            // re-truncates or moves when the pointer arrives; the text fades out under them.
+            .mask {
+                HStack(spacing: 0) {
+                    Color.black
+                    if showsActions {
+                        LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: 24)
+                        Color.clear.frame(width: 42)
+                    }
+                }
+            }
+            .overlay(alignment: .trailing) {
+                if showsActions {
+                    HStack(spacing: 1) { actions }.fixedSize()
+                }
             }
             if showsCopied {
                 CopiedLabel()

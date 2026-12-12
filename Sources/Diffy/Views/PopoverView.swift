@@ -343,8 +343,11 @@ struct PopoverView: View {
                     cleanLine(for: single)
                 } else {
                     let files = split(summary)
-                    fileSections(files, limit: shownLimit(for: single), in: single)
-                    pagingRow(for: single, total: files.count)
+                    Group {
+                        fileSections(files, limit: shownLimit(for: single), in: single)
+                        pagingRow(for: single, total: files.count)
+                    }
+                    .environment(\.countLanes, lanes(for: [single]))
                 }
             } else {
                 checking
@@ -396,7 +399,21 @@ struct PopoverView: View {
             }
         }
         .padding(.bottom, kids.isEmpty && !isClean(repository) ? 6 : 0)
+        .environment(\.countLanes, lanes(for: [repository] + kids))
         .modifier(RepositoryCard())
+    }
+
+    /// One pair of count columns for a repository and its worktrees: the widest total or file count.
+    private func lanes(for repositories: [RepositoryConfig]) -> CountLanes {
+        var counts: [(added: Int, removed: Int)] = []
+        for repository in repositories {
+            guard let summary = store.summaries[repository.id]?.menuSummary, summary.errorMessage == nil else { continue }
+            counts.append((summary.addedLines, summary.removedLines))
+            for file in summary.stagedFiles + summary.unstagedFiles {
+                counts.append((file.addedLines, file.removedLines))
+            }
+        }
+        return CountLanes(counts)
     }
 
     @ViewBuilder

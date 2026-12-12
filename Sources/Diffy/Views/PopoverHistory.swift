@@ -212,6 +212,7 @@ struct CommitList: View {
                         .disabled(!EditorLauncher.currentVersionExists(path: file.path, in: repository))
                     }
                 }
+                .environment(\.countLanes, CountLanes(files.prefix(Self.detailLimit).map { ($0.addedLines, $0.removedLines) }))
                 if files.count > Self.detailLimit {
                     let more = files.count - Self.detailLimit
                     note("and \(more.formatted(.number)) more \(more == 1 ? "file" : "files")")
