@@ -45,6 +45,9 @@ struct CommitDetailsState: Equatable {
 final class DiffyStore: ObservableObject {
     @Published private(set) var groups: [RepositoryGroup] = []
     @Published private(set) var repositories: [RepositoryConfig] = []
+    /// Other computers whose repositories are shown, and whether each can be reached.
+    @Published var machines: [Machine] = []
+    @Published var machineStates: [UUID: MachineState] = [:]
     @Published private(set) var summaries: [UUID: RepoDiffSummary] = [:]
     @Published private(set) var commitHistories: [UUID: CommitHistoryState] = [:]
     @Published private(set) var commitDetails: [UUID: CommitDetailsState] = [:]
@@ -60,6 +63,9 @@ final class DiffyStore: ObservableObject {
     private let gitClient: GitClient
     private let worktreeMutator = GitWorktreeMutator()
     private var watchers: [UUID: RepositoryWatcher] = [:]
+    var links: [UUID: MachineLink] = [:]
+    /// Replaces ssh in tests.
+    var machineCommand: (executable: String, arguments: [String])?
     private var refreshRequestIDs: [UUID: UUID] = [:]
     private var pollingTask: Task<Void, Never>?
     private let storageURL: URL
@@ -85,6 +91,7 @@ final class DiffyStore: ObservableObject {
         lastPersistenceError = nil
         groups = state.groups
         repositories = state.repositories
+        machines = state.machines ?? []
         if normalizeRepositoryRows() {
             save()
         }
@@ -93,13 +100,15 @@ final class DiffyStore: ObservableObject {
     func save() {
         do {
             try FileManager.default.createDirectory(at: storageURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let state = StoredState(groups: groups, repositories: repositories)
+            let state = StoredState(groups: groups, repositories: repositories, machines: machines)
             let data = try JSONEncoder().encode(state)
             try data.write(to: storageURL, options: .atomic)
             lastPersistenceError = nil
         } catch {
             lastPersistenceError = "Failed to save repositories: \(error.localizedDescription)"
         }
+        // Every change of rows ends here.
+        syncWatches()
     }
 
     func start() {
@@ -107,6 +116,7 @@ final class DiffyStore: ObservableObject {
             save()
         }
         rebuildWatchers()
+        startMachines()
         refreshAll()
         pollingTask = Task { [weak self] in
             var tick = 0
@@ -127,12 +137,17 @@ final class DiffyStore: ObservableObject {
     /// as a safety net for watchers that started but silently died.
     func pollTick(_ tick: Int) {
         if tick.isMultiple(of: 6) {
+            links.values.forEach { $0.keepAlive() }
             refreshAll()
         } else {
-            for repository in repositories where watchers[repository.id] == nil {
+            for repository in repositories where !isWatched(repository) {
                 refresh(repository)
             }
         }
+    }
+
+    private func isWatched(_ repository: RepositoryConfig) -> Bool {
+        repository.machineID.map { machineStates[$0]?.isLive == true } ?? (watchers[repository.id] != nil)
     }
 
     /// Defensive cleanup for auto-managed rows whose parent relationship or path identity
@@ -168,13 +183,16 @@ final class DiffyStore: ObservableObject {
         refreshRequestIDs.removeAll()
         watchers.values.forEach { $0.stop() }
         watchers.removeAll()
+        links.values.forEach { $0.disconnect() }
+        links.removeAll()
     }
 
     // MARK: - Repositories
 
-    func addRepository(path: String, destination: RepositoryDestination) {
+    func addRepository(path: String, on machineID: UUID? = nil, destination: RepositoryDestination) {
         do {
-            try insertRepository(path: path, destination: destination)
+            // A path on another machine comes from that machine, already checked.
+            try insertRepository(path: path, on: machineID, destination: destination, validated: machineID != nil)
         } catch {
             lastAddError = error.localizedDescription
         }
@@ -187,15 +205,16 @@ final class DiffyStore: ObservableObject {
     @discardableResult
     func insertRepository(
         path: String,
+        on machineID: UUID? = nil,
         destination: RepositoryDestination,
         newGroupName: String? = nil,
         displayName: String? = nil,
         validated: Bool = false
     ) throws -> RepositoryConfig {
         let url = URL(fileURLWithPath: path)
-        let canonical = canonicalPath(url.path)
+        let location = locationKey(url.path, on: machineID)
 
-        if let existing = repositories.first(where: { canonicalPath($0.path) == canonical }) {
+        if let existing = repositories.first(where: { $0.locationKey == location }) {
             guard existing.isAutoManaged else {
                 throw StoreError("This path is already tracked.")
             }
@@ -218,6 +237,7 @@ final class DiffyStore: ObservableObject {
         let config = RepositoryConfig(
             displayName: displayName ?? url.lastPathComponent,
             path: url.path,
+            machineID: machineID,
             groupID: groupID
         )
         repositories.append(config)
@@ -308,8 +328,7 @@ final class DiffyStore: ObservableObject {
               let parentIndex = repositories.firstIndex(where: { $0.id == parentID })
         else { return }
 
-        let childPath = canonicalPath(child.path)
-        let entry = lastWorktreeEntries[parentID]?.first { canonicalPath($0.path) == childPath }
+        let entry = worktreeEntry(for: child, in: lastWorktreeEntries[parentID])
         let branch = entry?.branch ?? summaries[repositoryID]?.branch
         let dismissal = DismissedWorktree(path: child.path, branch: branch?.branchName)
 
@@ -318,6 +337,10 @@ final class DiffyStore: ObservableObject {
         }
         tearDownRow(id: repositoryID)
         save()
+    }
+
+    private nonisolated func worktreeEntry(for repository: RepositoryConfig, in entries: [WorktreeEntry]?) -> WorktreeEntry? {
+        entries?.first { locationKey($0.path, on: repository.machineID) == repository.locationKey }
     }
 
     /// Show a dismissed worktree again; the next refresh of its family rediscovers it.
@@ -407,9 +430,10 @@ final class DiffyStore: ObservableObject {
             fetchedAt: existing?.fetchedAt
         )
 
-        Task.detached(priority: .utility) { [gitClient] in
+        let git = gitAccess(for: repository)
+        Task.detached(priority: .utility) {
             do {
-                let commits = try gitClient.recentCommits(repository, limit: limit)
+                let commits = try await git.run { try $0.recentCommits(repository, limit: limit) }
                 await MainActor.run {
                     guard let current = self.repositories.first(where: { $0.id == repositoryID }),
                           current.recentCommitLimit == limit,
@@ -461,9 +485,10 @@ final class DiffyStore: ObservableObject {
             requestID: requestID, sha: sha, files: [], isLoading: true, errorMessage: nil
         )
 
-        Task.detached(priority: .utility) { [gitClient] in
+        let git = gitAccess(for: repository)
+        Task.detached(priority: .utility) {
             do {
-                let files = try gitClient.commitDetails(repository, sha: sha)
+                let files = try await git.run { try $0.commitDetails(repository, sha: sha) }
                 await MainActor.run {
                     guard self.repositories.contains(where: { $0.id == repositoryID }),
                           self.commitHistories[repositoryID]?.limit == requestedLimit,
@@ -628,7 +653,7 @@ final class DiffyStore: ObservableObject {
         guard let entries = lastWorktreeEntries[parentID],
               let first = entries.first
         else { return true }
-        return canonicalPath(first.path) == canonicalPath(repo.path)
+        return locationKey(first.path, on: repo.machineID) == repo.locationKey
     }
 
     /// Returns rows in a group with each parent immediately followed by its auto-managed children.
@@ -717,6 +742,10 @@ final class DiffyStore: ObservableObject {
 
     func removeWorktree(repositoryID: UUID) {
         guard let child = repositories.first(where: { $0.id == repositoryID }) else { return }
+        guard child.machineID == nil else {
+            lastWorktreeRemovalError = "Diffy only reads on other machines."
+            return
+        }
         guard let parentID = child.parentRepositoryID,
               let parent = repositories.first(where: { $0.id == parentID }) else { return }
 
@@ -749,7 +778,11 @@ final class DiffyStore: ObservableObject {
     /// the summaries, rows and groups, so the menu bar rebuilds once, and one save. New rows
     /// get a watcher and a first refresh; removed rows are torn down. Everything is refreshed
     /// afterwards, so moved and promoted rows and their old parents settle.
-    func replaceConfiguration(groups newGroups: [RepositoryGroup], repositories newRepositories: [RepositoryConfig]) {
+    func replaceConfiguration(
+        groups newGroups: [RepositoryGroup],
+        repositories newRepositories: [RepositoryConfig],
+        machines newMachines: [Machine] = []
+    ) {
         let oldIDs = Set(repositories.map(\.id))
         let newIDs = Set(newRepositories.map(\.id))
         let removedIDs = oldIDs.subtracting(newIDs)
@@ -768,7 +801,7 @@ final class DiffyStore: ObservableObject {
             if var summary = newSummaries[repository.id] {
                 summary.repository = repository
                 newSummaries[repository.id] = summary
-            } else {
+            } else if repository.machineID == nil {
                 newSummaries[repository.id] = .empty(for: repository)
             }
         }
@@ -777,6 +810,21 @@ final class DiffyStore: ObservableObject {
         summaries = newSummaries
         repositories = newRepositories
         groups = newGroups
+        for gone in machines where !newMachines.contains(where: { $0.id == gone.id }) {
+            links.removeValue(forKey: gone.id)?.disconnect()
+            machineStates.removeValue(forKey: gone.id)
+        }
+        machines = newMachines
+        for machine in newMachines {
+            if let link = links[machine.id] {
+                link.update(machine)
+                machines = machines.map { $0.id == machine.id ? link.machine : $0 }
+            } else {
+                let link = makeLink(machine)
+                adopt(link)
+                link.connect()
+            }
+        }
         save()
 
         for repository in newRepositories where oldPaths[repository.id] != repository.path {
@@ -789,7 +837,12 @@ final class DiffyStore: ObservableObject {
 
     /// True while a refresh of the row is in flight (including its very first one).
     func isRefreshing(_ repositoryID: UUID) -> Bool {
-        refreshRequestIDs[repositoryID] != nil
+        if refreshRequestIDs[repositoryID] != nil { return true }
+        // A machine still connecting will be read as soon as it answers.
+        guard summaries[repositoryID] == nil,
+              let machineID = repositories.first(where: { $0.id == repositoryID })?.machineID
+        else { return false }
+        return machineStates[machineID]?.status == .connecting
     }
 
     /// Wait until none of the rows `scope` returns is refreshing, or until `timeout`. `scope` is
@@ -810,6 +863,16 @@ final class DiffyStore: ObservableObject {
     func refresh(repositoryID: UUID) {
         guard let repository = repositories.first(where: { $0.id == repositoryID }) else { return }
         refresh(repository)
+    }
+
+    /// Git for a row, wherever it is. Fails with `MachineUnavailable` while its machine is away.
+    func gitAccess(for repository: RepositoryConfig) -> GitAccess {
+        guard let id = repository.machineID else { return GitAccess(client: .success(gitClient), queue: nil) }
+        let client = Result<GitClient, Error> {
+            guard let link = links[id] else { throw MachineUnavailable("Its machine isn't in Diffy any more.") }
+            return try link.gitClient()
+        }
+        return GitAccess(client: client, queue: links[id]?.queue)
     }
 
     private func refresh(_ repository: RepositoryConfig) {
@@ -833,15 +896,15 @@ final class DiffyStore: ObservableObject {
         // (saves N+1 git subprocesses per parent refresh wave). Branch info may be up to one
         // refresh cycle stale, which is acceptable.
         let cachedBranch: BranchInfo?
-        if !isParentRefresh, let cached = lastWorktreeEntries[parentID] {
-            let canonicalSelf = canonicalPath(repository.path)
-            cachedBranch = cached.first(where: { canonicalPath($0.path) == canonicalSelf })?.branch
+        if !isParentRefresh {
+            cachedBranch = worktreeEntry(for: repository, in: lastWorktreeEntries[parentID])?.branch
         } else {
             cachedBranch = nil
         }
         let useCachedBranchOnly = !isParentRefresh && cachedBranch != nil
 
-        Task.detached(priority: .utility) { [gitClient] in
+        let git = gitAccess(for: repository)
+        Task.detached(priority: .utility) {
             do {
                 let branch: BranchInfo?
                 var entries: [WorktreeEntry]? = nil
@@ -849,12 +912,11 @@ final class DiffyStore: ObservableObject {
                 if useCachedBranchOnly {
                     branch = cachedBranch
                 } else {
-                    let fetched = try gitClient.discoverWorktrees(parentPath: parentPath)
+                    let fetched = try await git.run { try $0.discoverWorktrees(parentPath: parentPath) }
                     entries = fetched
-                    let canonicalSelf = canonicalPath(repository.path)
-                    branch = fetched.first(where: { canonicalPath($0.path) == canonicalSelf })?.branch
+                    branch = self.worktreeEntry(for: repository, in: fetched)?.branch
                 }
-                let summary = try gitClient.summarize(repository, branch: branch)
+                let summary = try await git.run { try $0.summarize(repository, branch: branch) }
 
                 await MainActor.run {
                     guard self.refreshRequestIDs[repository.id] == requestID,
@@ -878,6 +940,8 @@ final class DiffyStore: ObservableObject {
                           self.repositories.contains(where: { $0.id == repository.id })
                     else { return }
                     self.refreshRequestIDs.removeValue(forKey: repository.id)
+                    // The machine is away, which says nothing about the repository.
+                    if error is MachineUnavailable { return }
                     if self.summaries[repository.id] != result {
                         self.summaries[repository.id] = result
                     }
@@ -895,15 +959,15 @@ final class DiffyStore: ObservableObject {
             repositories: repositories,
             entries: entries
         )
-        let expectedCanonicalSet = Set(expected.map(\.canonicalPath))
+        let expectedLocations = Set(expected.map(\.location))
 
         let currentChildren = repositories.filter { $0.parentRepositoryID == parentID }
         let duplicateChildIDs = Set(WorktreeInventoryPolicy.duplicateRepositoryIDsToRemove(repositories: currentChildren))
-        var currentByCanonical: [String: RepositoryConfig] = [:]
+        var currentByLocation: [String: RepositoryConfig] = [:]
         for child in currentChildren where !duplicateChildIDs.contains(child.id) {
-            currentByCanonical[canonicalPath(child.path)] = child
+            currentByLocation[child.locationKey] = child
         }
-        let currentCanonicalSet = Set(currentByCanonical.keys)
+        let currentLocations = Set(currentByLocation.keys)
 
         var mutated = false
 
@@ -918,20 +982,20 @@ final class DiffyStore: ObservableObject {
             mutated = true
         }
 
-        let gone = currentCanonicalSet.subtracting(expectedCanonicalSet)
+        let gone = currentLocations.subtracting(expectedLocations)
         if !gone.isEmpty {
-            for canonical in gone {
-                guard let child = currentByCanonical[canonical] else { continue }
+            for location in gone {
+                guard let child = currentByLocation[location] else { continue }
                 tearDownRow(id: child.id)
             }
             mutated = true
         }
 
         for candidate in expected {
-            let canonical = candidate.canonicalPath
+            let location = candidate.location
             let entry = candidate.entry
 
-            if let child = currentByCanonical[canonical],
+            if let child = currentByLocation[location],
                let index = repositories.firstIndex(where: { $0.id == child.id }) {
                 let displayName = worktreeDisplayName(for: entry)
                 let shouldRestartWatcher = repositories[index].path != entry.path
@@ -955,7 +1019,7 @@ final class DiffyStore: ObservableObject {
             }
 
             if let index = repositories.firstIndex(where: { repo in
-                repo.isAutoManaged && canonicalPath(repo.path) == canonical
+                repo.isAutoManaged && repo.locationKey == location
             }) {
                 repositories[index].displayName = worktreeDisplayName(for: entry)
                 repositories[index].path = entry.path
@@ -971,6 +1035,7 @@ final class DiffyStore: ObservableObject {
             let child = RepositoryConfig(
                 displayName: worktreeDisplayName(for: entry),
                 path: entry.path,
+                machineID: parent.machineID,
                 groupID: parent.groupID,
                 parentRepositoryID: parent.id,
                 isAutoManaged: true
@@ -997,7 +1062,9 @@ final class DiffyStore: ObservableObject {
     /// Install a freshly-created `RepositoryConfig` that's already in `repositories`:
     /// seed an empty summary, start a watcher, and trigger a first refresh.
     private func seedRow(_ config: RepositoryConfig) {
-        summaries[config.id] = .empty(for: config)
+        // On another machine a first read can fail for lack of a connection, so an unread row
+        // has no summary rather than one that looks clean.
+        if config.machineID == nil { summaries[config.id] = .empty(for: config) }
         startWatcher(for: config)
         refresh(config)
     }
@@ -1021,6 +1088,7 @@ final class DiffyStore: ObservableObject {
     }
 
     private func startWatcher(for repository: RepositoryConfig) {
+        guard repository.machineID == nil else { return } // see `syncWatches`
         let gitdir = resolveLinkedWorktreeGitdir(at: repository.path)
 
         let watcher = RepositoryWatcher(repositoryPath: repository.path, gitdirPath: gitdir) { [weak self] in

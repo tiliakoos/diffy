@@ -88,6 +88,12 @@ struct CommandLineParser {
             try tokens.finish(topic: "history")
             return .request(.history(repository: repository, limit: limit, sha: sha))
 
+        case "machines":
+            try tokens.finish(topic: "machines")
+            return .request(.listMachines)
+
+        case "machine":
+            return try parseMachine(&tokens)
         case "group":
             return try parseGroup(&tokens)
         case "repo", "repository":
@@ -181,11 +187,15 @@ struct CommandLineParser {
         case "add":
             let destination = try destination(&tokens, topic: "repo add") ?? .newGroup(name: nil)
             let name = try tokens.takeValue("--name")
-            guard let path = tokens.nextPositional().map(repositoryPath) ?? currentRepository else {
+            let argument = tokens.nextPositional()
+            try tokens.finish(topic: "repo add")
+            if let argument, let (machine, path) = Self.remote(argument) {
+                return .request(.addRepository(path: path, machine: machine, destination: destination, name: name))
+            }
+            guard let path = argument.map(repositoryPath) ?? currentRepository else {
                 throw UsageError(message: "Not inside a git repository; pass the path to add.", topic: "repo add")
             }
-            try tokens.finish(topic: "repo add")
-            return .request(.addRepository(path: path, destination: destination, name: name))
+            return .request(.addRepository(path: path, machine: nil, destination: destination, name: name))
 
         case "set", "update", "edit":
             let name = try tokens.takeValue("--name")
@@ -239,18 +249,67 @@ struct CommandLineParser {
             return .request(.stopTrackingWorktree(repository))
 
         case "restore", "show":
-            guard let path = tokens.nextPositional().map(absolute) else {
+            guard let argument = tokens.nextPositional() else {
                 throw UsageError(message: "worktree restore needs the worktree's path.", topic: "worktree restore")
             }
             try tokens.finish(topic: "worktree restore")
-            return .request(.restoreWorktree(path: path))
+            if let (machine, path) = Self.remote(argument) {
+                return .request(.restoreWorktree(path: path, machine: machine))
+            }
+            return .request(.restoreWorktree(path: absolute(argument), machine: nil))
 
         default:
             throw UsageError(message: "Unknown worktree action \"\(action)\".", topic: "worktree")
         }
     }
 
+    private func parseMachine(_ tokens: inout Tokens) throws -> Invocation {
+        guard let action = tokens.nextPositional() else {
+            throw UsageError(message: "machine needs an action: add, repos, set or remove.", topic: "machine")
+        }
+        func machineName(_ topic: String) throws -> String {
+            guard let name = tokens.nextPositional() else {
+                throw UsageError(message: "\(topic) needs a machine's name.", topic: topic)
+            }
+            try tokens.finish(topic: topic)
+            return name
+        }
+        switch action {
+        case "add":
+            let name = try tokens.takeValue("--name")
+            guard let address = tokens.nextPositional() else {
+                throw UsageError(message: "machine add needs an address: user@host or an alias from your SSH config.", topic: "machine add")
+            }
+            try tokens.finish(topic: "machine add")
+            return .request(.addMachine(address: address, name: name))
+
+        case "repos", "scan":
+            return .request(.scanMachine(try machineName("machine repos")))
+
+        case "set", "update", "edit":
+            let newName = try tokens.takeValue("--name")
+            let address = try tokens.takeValue("--address")
+            return .request(.updateMachine(try machineName("machine set"), name: newName, address: address))
+
+        case "remove", "rm":
+            let removeRepositories = tokens.takeFlag("--remove-repos")
+            return .request(.removeMachine(try machineName("machine remove"), removeRepositories: removeRepositories))
+
+        default:
+            throw UsageError(message: "Unknown machine action \"\(action)\".", topic: "machine")
+        }
+    }
+
     // MARK: - Pieces
+
+    /// `NAME:/path` or `NAME:~/path`: a path on another machine, which only that machine can check.
+    static func remote(_ argument: String) -> (machine: String, path: String)? {
+        guard let colon = argument.firstIndex(of: ":") else { return nil }
+        let name = argument[..<colon]
+        let path = argument[argument.index(after: colon)...]
+        guard !name.isEmpty, !name.contains("/"), !name.hasPrefix("~"), path.hasPrefix("/") || path.hasPrefix("~") else { return nil }
+        return (String(name), String(path))
+    }
 
     private func groupChanges(_ tokens: inout Tokens, topic: String) throws -> GroupChanges {
         var changes = GroupChanges()
@@ -285,6 +344,7 @@ struct CommandLineParser {
     }
 
     func repositoryRef(_ argument: String) -> RepositoryRef {
+        if let (machine, path) = Self.remote(argument) { return .remote(machine: machine, path: path) }
         if argument == "." || argument == ".." || argument.contains("/") || argument.hasPrefix("~") {
             return .path(repositoryPath(argument))
         }

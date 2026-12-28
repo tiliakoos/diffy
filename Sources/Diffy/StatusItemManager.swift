@@ -29,8 +29,9 @@ final class StatusItemManager: NSObject {
 
         store.$groups
             .combineLatest(store.$repositories, store.$summaries)
-            .sink { [weak self] groups, repositories, summaries in
-                self?.update(groups: groups, repositories: repositories, summaries: summaries)
+            .combineLatest(store.$machines, store.$machineStates)
+            .sink { [weak self] rows, machines, states in
+                self?.update(groups: rows.0, repositories: rows.1, summaries: rows.2, machines: machines, machineStates: states)
             }
             .store(in: &cancellables)
 
@@ -44,7 +45,7 @@ final class StatusItemManager: NSObject {
             .dropFirst()
             .sink { [weak self] _ in
                 guard let self else { return }
-                self.update(groups: self.store.groups, repositories: self.store.repositories, summaries: self.store.summaries)
+                self.updateFromStore()
             }
             .store(in: &cancellables)
     }
@@ -57,10 +58,19 @@ final class StatusItemManager: NSObject {
         }
     }
 
+    private func updateFromStore() {
+        update(
+            groups: store.groups, repositories: store.repositories, summaries: store.summaries,
+            machines: store.machines, machineStates: store.machineStates
+        )
+    }
+
     private func update(
         groups: [RepositoryGroup],
         repositories: [RepositoryConfig],
-        summaries: [UUID: RepoDiffSummary]
+        summaries: [UUID: RepoDiffSummary],
+        machines: [Machine],
+        machineStates: [UUID: MachineState]
     ) {
         let desiredOrder = groups.filter { !$0.isHidden }.map { $0.id }
 
@@ -103,11 +113,14 @@ final class StatusItemManager: NSObject {
             var added = 0
             var removed = 0
             var errorCount = 0
+            var byMachine: [UUID?: (added: Int, removed: Int)] = [:]
             for repo in visibleRepos {
                 if let raw = summaries[repo.id] {
                     let summary = interface == .modern ? raw.menuSummary : raw
                     added += summary.addedLines
                     removed += summary.removedLines
+                    byMachine[repo.machineID, default: (0, 0)].added += summary.addedLines
+                    byMachine[repo.machineID, default: (0, 0)].removed += summary.removedLines
                     if summary.errorMessage != nil { errorCount += 1 }
                 }
             }
@@ -121,7 +134,10 @@ final class StatusItemManager: NSObject {
                 colors: group.diffColors,
                 badgeLabel: group.badgeLabel,
                 errorCount: errorCount,
-                interface: interface
+                interface: interface,
+                breakdown: MachineBreakdown.text(
+                    repositories: visibleRepos, counts: byMachine, machines: machines, states: machineStates
+                )
             )
 
             if item.lastBadgeState != newState {
@@ -141,6 +157,7 @@ final class StatusItemManager: NSObject {
                     if errorCount > 0 {
                         tip += " (\(errorCount) with errors)"
                     }
+                    if let breakdown = newState.breakdown { tip += "\n" + breakdown }
                     let counts = if added + removed > 0 {
                         "\(added) lines added, \(removed) removed"
                     } else {
@@ -239,7 +256,7 @@ final class StatusItemManager: NSObject {
             other.popover.performClose(nil)
         }
         groupOrder = []  // forces update() down its full-rebuild path
-        update(groups: store.groups, repositories: store.repositories, summaries: store.summaries)
+        updateFromStore()
     }
 
     private func makeStatusItem(for group: RepositoryGroup) -> GroupStatusItem {
@@ -298,6 +315,7 @@ final class StatusItemManager: NSObject {
             item.popover.performClose(nil)
         } else {
             store.refreshLoadedRecentCommits(groupID: groupID)
+            store.retryMachines(groupID: groupID)
             for other in items.values where other.popover.isShown {
                 other.popover.performClose(nil)
             }
@@ -453,6 +471,27 @@ struct BadgeState: Equatable {
     let badgeLabel: BadgeLabel?
     let errorCount: Int
     let interface: Interface
+    var breakdown: String? = nil
+}
+
+/// Tooltip lines saying where a group's counts come from; nil when all of it is on this Mac.
+enum MachineBreakdown {
+    static func text(
+        repositories: [RepositoryConfig],
+        counts: [UUID?: (added: Int, removed: Int)],
+        machines: [Machine],
+        states: [UUID: MachineState]
+    ) -> String? {
+        let present = Set(repositories.map(\.machineID))
+        guard present.contains(where: { $0 != nil }) else { return nil }
+        func line(_ name: String, _ id: UUID?) -> String? {
+            guard present.contains(id) else { return nil }
+            let count = counts[id] ?? (0, 0)
+            let offline = id.flatMap { states[$0]?.status } == .offline
+            return "\(name): +\(count.added.formatted()) \u{2212}\(count.removed.formatted())" + (offline ? " (offline)" : "")
+        }
+        return ([line("This Mac", nil)] + machines.map { line($0.name, $0.id) }).compactMap { $0 }.joined(separator: "\n")
+    }
 }
 
 @MainActor

@@ -4,8 +4,10 @@ import SwiftUI
 struct CheckoutLabel: View {
     let repository: RepositoryConfig
     let branch: BranchInfo?
+    var machine: MachineMark? = nil
 
     var body: some View {
+        let isTopLevel = repository.parentRepositoryID == nil
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 5) {
                 if repository.parentRepositoryID != nil {
@@ -15,12 +17,20 @@ struct CheckoutLabel: View {
                     .font(.system(size: 12, weight: .medium))
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    .layoutPriority(1)
+                if isTopLevel, let machine { MachineTag(name: machine.name) }
             }
-            if let text = branchLabel(distinctBranch(branch, for: repository)) {
-                BranchLabel(text: text)
+            HStack(spacing: 8) {
+                if let text = branchLabel(distinctBranch(branch, for: repository)) {
+                    BranchLabel(text: text)
+                }
+                if isTopLevel, let machine, machine.isOffline {
+                    LastSeenText(date: machine.lastSeen)
+                        .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize()
+                }
             }
         }
-        .frame(maxWidth: .infinity, minHeight: repository.parentRepositoryID == nil ? 46 : 34, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: isTopLevel ? 46 : 34, alignment: .leading)
     }
 }
 
@@ -236,7 +246,8 @@ struct FileRow: View {
     let colors: DiffColors
     let showsCopied: Bool
     let onOpen: () -> Void
-    let onReveal: () -> Void
+    /// Nil for a file on another machine.
+    let onReveal: (() -> Void)?
     let onCopyPath: () -> Void
 
     @State private var isHovering = false
@@ -254,7 +265,9 @@ struct FileRow: View {
                 showsCopied: showsCopied,
                 showsActions: isHovering
             ) {
-                RowActionButton(symbol: "magnifyingglass", title: "Reveal in Finder", action: onReveal)
+                if let onReveal {
+                    RowActionButton(symbol: "magnifyingglass", title: "Reveal in Finder", action: onReveal)
+                }
                 RowActionButton(symbol: "doc.on.doc", title: "Copy Path", action: onCopyPath)
             }
             .contentShape(Rectangle())
@@ -271,7 +284,7 @@ struct FileRow: View {
         .onHover { isHovering = $0 }
         .contextMenu {
             Button("Copy Full Path", action: onCopyPath)
-            Button("Reveal in Finder", action: onReveal)
+            if let onReveal { Button("Reveal in Finder", action: onReveal) }
         }
     }
 }

@@ -1,11 +1,12 @@
 import Foundation
 
 public struct WorktreeChildCandidate: Equatable, Sendable {
-    public var canonicalPath: String
+    /// See `locationKey(_:on:)`.
+    public var location: String
     public var entry: WorktreeEntry
 
-    public init(canonicalPath: String, entry: WorktreeEntry) {
-        self.canonicalPath = canonicalPath
+    public init(location: String, entry: WorktreeEntry) {
+        self.location = location
         self.entry = entry
     }
 }
@@ -15,11 +16,11 @@ public enum WorktreeInventoryPolicy {
     /// family's user-added rows, the one git lists first. That is the main worktree when the
     /// user added it. Git's order, not the display order, so reordering rows never moves
     /// worktrees to a different parent.
-    public static func familyOwnerID(repositories: [RepositoryConfig], entries: [WorktreeEntry]) -> UUID? {
-        let members = familyMembers(repositories: repositories, entries: entries)
+    public static func familyOwnerID(repositories: [RepositoryConfig], entries: [WorktreeEntry], machineID: UUID? = nil) -> UUID? {
+        let members = familyMembers(repositories: repositories, entries: entries, machineID: machineID)
         for entry in entries {
-            let path = canonicalPath(entry.path)
-            if let owner = members.first(where: { canonicalPath($0.path) == path }) {
+            let location = locationKey(entry.path, on: machineID)
+            if let owner = members.first(where: { $0.locationKey == location }) {
                 return owner.id
             }
         }
@@ -31,14 +32,11 @@ public enum WorktreeInventoryPolicy {
         repositories: [RepositoryConfig],
         entries: [WorktreeEntry]
     ) -> [WorktreeChildCandidate] {
-        guard familyOwnerID(repositories: repositories, entries: entries) == parent.id else { return [] }
+        let machineID = parent.machineID
+        guard familyOwnerID(repositories: repositories, entries: entries, machineID: machineID) == parent.id else { return [] }
 
-        let userManagedPaths = Set(
-            repositories
-                .filter { !$0.isAutoManaged }
-                .map { canonicalPath($0.path) }
-        )
-        let dismissed = familyMembers(repositories: repositories, entries: entries).flatMap(\.dismissedWorktrees)
+        let userManaged = Set(repositories.filter { !$0.isAutoManaged }.map(\.locationKey))
+        let dismissed = familyMembers(repositories: repositories, entries: entries, machineID: machineID).flatMap(\.dismissedWorktrees)
 
         var seen = Set<String>()
         var result: [WorktreeChildCandidate] = []
@@ -48,12 +46,12 @@ public enum WorktreeInventoryPolicy {
             if entry.isPrunable { continue }
             if case .bare = entry.branch { continue }
 
-            let canonical = canonicalPath(entry.path)
-            if userManagedPaths.contains(canonical) { continue }
+            let location = locationKey(entry.path, on: machineID)
+            if userManaged.contains(location) { continue }
             if dismissed.contains(where: { $0.matches(entry) }) { continue }
-            guard seen.insert(canonical).inserted else { continue }
+            guard seen.insert(location).inserted else { continue }
 
-            result.append(WorktreeChildCandidate(canonicalPath: canonical, entry: entry))
+            result.append(WorktreeChildCandidate(location: location, entry: entry))
         }
 
         return result
@@ -68,17 +66,15 @@ public enum WorktreeInventoryPolicy {
     }
 
     /// User-added rows whose paths are worktrees of this family.
-    private static func familyMembers(repositories: [RepositoryConfig], entries: [WorktreeEntry]) -> [RepositoryConfig] {
-        let worktreePaths = Set(entries.map { canonicalPath($0.path) })
-        return repositories.filter { repo in
-            !repo.isAutoManaged && worktreePaths.contains(canonicalPath(repo.path))
-        }
+    private static func familyMembers(repositories: [RepositoryConfig], entries: [WorktreeEntry], machineID: UUID?) -> [RepositoryConfig] {
+        let locations = Set(entries.map { locationKey($0.path, on: machineID) })
+        return repositories.filter { !$0.isAutoManaged && locations.contains($0.locationKey) }
     }
 
     public static func duplicateRepositoryIDsToRemove(repositories: [RepositoryConfig]) -> [UUID] {
         var buckets: [String: [RepositoryConfig]] = [:]
         for repo in repositories {
-            buckets[canonicalPath(repo.path), default: []].append(repo)
+            buckets[repo.locationKey, default: []].append(repo)
         }
 
         var remove = Set<UUID>()

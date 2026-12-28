@@ -3,24 +3,29 @@ import DiffyCore
 import Foundation
 
 enum EditorLauncher {
-    static func open(file: ChangedFileSummary, in repository: RepositoryConfig, onError: (String) -> Void) {
+    static func open(file: ChangedFileSummary, in repository: RepositoryConfig, on machine: Machine? = nil, onError: (String) -> Void) {
         guard file.isOpenableFromWorkingTree else { return }
-        open(relativePath: file.path, in: repository, onError: onError)
+        open(relativePath: file.path, in: repository, on: machine, onError: onError)
     }
 
-    static func openCurrentVersion(path: String, in repository: RepositoryConfig, onError: (String) -> Void) {
+    static func openCurrentVersion(path: String, in repository: RepositoryConfig, on machine: Machine? = nil, onError: (String) -> Void) {
         guard currentVersionExists(path: path, in: repository) else { return }
-        open(relativePath: path, in: repository, onError: onError)
+        open(relativePath: path, in: repository, on: machine, onError: onError)
     }
 
+    /// Always true on another machine: only its editor can tell.
     static func currentVersionExists(path: String, in repository: RepositoryConfig) -> Bool {
-        FileManager.default.fileExists(
+        repository.machineID != nil || FileManager.default.fileExists(
             atPath: URL(fileURLWithPath: repository.path).appendingPathComponent(path).path
         )
     }
 
-    private static func open(relativePath: String, in repository: RepositoryConfig, onError: (String) -> Void) {
+    private static func open(relativePath: String, in repository: RepositoryConfig, on machine: Machine?, onError: (String) -> Void) {
         let fileURL = URL(fileURLWithPath: repository.path).appendingPathComponent(relativePath)
+        if repository.machineID != nil {
+            openRemote(fileURL, in: repository, on: machine, onError: onError)
+            return
+        }
 
         switch repository.editor {
         case .systemDefault:
@@ -30,6 +35,33 @@ enum EditorLauncher {
         case .command(let command):
             runShell(command: command, fileURL: fileURL, repositoryURL: URL(fileURLWithPath: repository.path), onError: onError)
         }
+    }
+
+    /// A file on another machine opens over SSH in an editor that can do that itself.
+    private static func openRemote(_ fileURL: URL, in repository: RepositoryConfig, on machine: Machine?, onError: (String) -> Void) {
+        if let machine {
+            if case .command(let command) = repository.editor, command.contains("{host}") {
+                runShell(command: command, fileURL: fileURL, repositoryURL: URL(fileURLWithPath: repository.path), host: machine.address, onError: onError)
+                return
+            }
+            if case .appBundleIdentifier(let bundleIdentifier) = repository.editor,
+               let url = remoteURL(fileURL.path, on: machine, bundleIdentifier: bundleIdentifier) {
+                NSWorkspace.shared.open(url)
+                return
+            }
+        }
+        onError("To open files on \(machine?.name ?? "another machine"), set this repository's editor to VS Code or Cursor, or to a command using {host} and {path}.")
+    }
+
+    /// The link VS Code and Cursor open through their Remote-SSH extension.
+    static func remoteURL(_ path: String, on machine: Machine, bundleIdentifier: String) -> URL? {
+        let schemes = ["com.microsoft.VSCode": "vscode", "com.todesktop.230313mzl4w4u92": "cursor"]
+        guard let scheme = schemes[bundleIdentifier] else { return nil }
+        var components = URLComponents()
+        components.scheme = scheme
+        components.host = "vscode-remote"
+        components.path = "/ssh-remote+" + machine.address + path
+        return components.url
     }
 
     private static func runOpen(arguments: [String], onError: (String) -> Void) {
@@ -43,9 +75,9 @@ enum EditorLauncher {
         }
     }
 
-    private static func runShell(command: String, fileURL: URL, repositoryURL: URL, onError: (String) -> Void) {
-        guard let expanded = expandedCommand(command, fileURL: fileURL, repositoryURL: repositoryURL) else {
-            onError("Custom editor command rejected: {path} and {repo} must appear unquoted.")
+    private static func runShell(command: String, fileURL: URL, repositoryURL: URL, host: String? = nil, onError: (String) -> Void) {
+        guard let expanded = expandedCommand(command, fileURL: fileURL, repositoryURL: repositoryURL, host: host) else {
+            onError("Custom editor command rejected: {path}, {repo} and {host} must appear unquoted.")
             return
         }
 
@@ -61,14 +93,15 @@ enum EditorLauncher {
 
     /// Placeholder escaping is only valid outside quotes — a quoted placeholder neutralizes
     /// the escaping and reopens command injection — so reject those templates outright.
-    static func expandedCommand(_ command: String, fileURL: URL, repositoryURL: URL) -> String? {
-        for placeholder in ["{path}", "{repo}"] {
+    static func expandedCommand(_ command: String, fileURL: URL, repositoryURL: URL, host: String? = nil) -> String? {
+        for placeholder in ["{path}", "{repo}", "{host}"] {
             var searchStart = command.startIndex
             while let range = command.range(of: placeholder, range: searchStart..<command.endIndex) {
                 if isInsideQuotes(command, upTo: range.lowerBound) { return nil }
                 searchStart = range.upperBound
             }
         }
+        let command = host.map { command.replacingOccurrences(of: "{host}", with: shellEscape($0)) } ?? command
         return command
             .replacingOccurrences(of: "{path}", with: shellEscape(fileURL.path))
             .replacingOccurrences(of: "{repo}", with: shellEscape(repositoryURL.path))

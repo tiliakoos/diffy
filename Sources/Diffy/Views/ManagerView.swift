@@ -6,7 +6,10 @@ import SwiftUI
 struct ManagerView: View {
     @ObservedObject var store: DiffyStore
 
+    /// A group or a machine.
     @State private var selectedGroupID: UUID?
+    @State private var isAddingMachine = false
+    @State private var pendingMachineRemoval: Machine?
     @State private var pendingGroupRemoval: UUID?
     @State private var selectedRepositoryID: UUID?
 
@@ -30,6 +33,7 @@ struct ManagerView: View {
         .onChange(of: store.groups) { _, _ in
             selectFirstGroupIfNeeded()
         }
+        .onChange(of: store.machines) { selectFirstGroupIfNeeded() }
         .onChange(of: store.repositories) { _, repositories in
             if let selectedRepositoryID,
                !repositories.contains(where: { $0.id == selectedRepositoryID }) {
@@ -40,6 +44,22 @@ struct ManagerView: View {
             if let id = selectedRepositoryID {
                 RepositorySettingsView(store: store, repositoryID: id, onClose: { selectedRepositoryID = nil })
             }
+        }
+        .sheet(isPresented: $isAddingMachine) {
+            AddMachineSheet(store: store) { added in
+                isAddingMachine = false
+                if let added { selectedGroupID = added }
+            }
+        }
+        .alert(
+            "Remove \(pendingMachineRemoval?.name ?? "machine")?",
+            isPresented: Binding { pendingMachineRemoval != nil } set: { if !$0 { pendingMachineRemoval = nil } },
+            presenting: pendingMachineRemoval
+        ) { machine in
+            Button("Remove", role: .destructive) { store.removeMachine(machine.id) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Diffy stops showing its repositories. Nothing on the machine changes.")
         }
         .alert(removalTitle, isPresented: groupRemovalPresented) {
             Button("Keep Repositories") { removeGroup(.dissolveIntoStandalone) }
@@ -76,15 +96,32 @@ struct ManagerView: View {
                     store.reorderGroups(ids)
                 }
             }
+            if !store.machines.isEmpty {
+                Section("Machines") {
+                    ForEach(store.machines) { machine in
+                        MachineRow(machine: machine, state: store.machineStates[machine.id])
+                            .tag(machine.id)
+                            .contextMenu {
+                                Button("Remove Machine…", role: .destructive) { pendingMachineRemoval = machine }
+                            }
+                    }
+                }
+            }
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom) {
-            Button {
-                selectedGroupID = store.addGroup().id
-            } label: {
-                Label("New Group", systemImage: "plus.circle")
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 8) {
+                Button {
+                    selectedGroupID = store.addGroup().id
+                } label: {
+                    Label("New Group", systemImage: "plus.circle")
+                }
+                Button { isAddingMachine = true } label: {
+                    Label("Add Machine", systemImage: "server.rack")
+                }
+                .help("Show repositories on another computer, over SSH")
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
             .padding(.horizontal, 16)
@@ -106,6 +143,9 @@ struct ManagerView: View {
                 onRepositorySettings: { selectedRepositoryID = $0 }
             )
             .id(id)
+        } else if let machine = store.machines.first(where: { $0.id == selectedGroupID }) {
+            MachineInspector(store: store, machineID: machine.id) { pendingMachineRemoval = machine }
+                .id(machine.id)
         } else {
             ContentUnavailableView {
                 Label("Welcome to Diffy", systemImage: "plusminus")
@@ -125,7 +165,7 @@ struct ManagerView: View {
 
     private func addRepository() {
         store.clearAddError()
-        RepositoryPicker.chooseRepository(groups: store.groups, preselectedGroupID: selectedGroupID) { url, destination in
+        RepositoryPicker.chooseRepository(groups: store.groups, preselectedGroupID: store.groups.first { $0.id == selectedGroupID }?.id) { url, destination in
             store.addRepository(path: url.path, destination: destination)
         }
     }
@@ -146,7 +186,8 @@ struct ManagerView: View {
     }
 
     private func selectFirstGroupIfNeeded() {
-        if !store.groups.contains(where: { $0.id == selectedGroupID }) {
+        if !store.groups.contains(where: { $0.id == selectedGroupID }),
+           !store.machines.contains(where: { $0.id == selectedGroupID }) {
             selectedGroupID = store.groups.first?.id
         }
     }

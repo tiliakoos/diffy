@@ -3,10 +3,13 @@ import Foundation
 public struct StoredState: Codable, Sendable {
     public var groups: [RepositoryGroup]
     public var repositories: [RepositoryConfig]
+    /// Absent from files written before Diffy knew other machines.
+    public var machines: [Machine]?
 
-    public init(groups: [RepositoryGroup], repositories: [RepositoryConfig]) {
+    public init(groups: [RepositoryGroup], repositories: [RepositoryConfig], machines: [Machine] = []) {
         self.groups = groups
         self.repositories = repositories
+        self.machines = machines.isEmpty ? nil : machines
     }
 }
 

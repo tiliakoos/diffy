@@ -5,13 +5,15 @@ public struct SetupPlan: Sendable {
     public var changes: [String]
     public var groups: [RepositoryGroup]
     public var repositories: [RepositoryConfig]
+    public var machines: [Machine]
     /// Rows the plan creates; the caller checks each path is a git working tree before applying.
     public var addedRepositories: [RepositoryConfig]
 }
 
 /// Turns a setup file into a new state, without side effects.
 ///
-/// - Groups match by name, repositories by canonical path; anything unmatched is created.
+/// - Groups and machines match by name, repositories by machine and canonical path; anything
+///   unmatched is created. Paths on another machine must already be absolute and resolved.
 /// - A field left out of the file keeps its current value (or the default for something new).
 /// - A listed path that Diffy shows as a discovered worktree is tracked separately.
 /// - A listed repository moves to its listed group, with its worktrees.
@@ -25,13 +27,27 @@ public enum SetupPlanner {
         _ document: SetupDocument,
         groups currentGroups: [RepositoryGroup],
         repositories currentRepositories: [RepositoryConfig],
+        machines currentMachines: [Machine] = [],
         prune: Bool
     ) throws -> SetupPlan {
-        try validate(document)
+        var changes: [String] = []
+        var machines = currentMachines
+        for setup in document.machines ?? [] {
+            let name = try MachineSpec.name(setup.name)
+            let address = try MachineSpec.address(setup.address)
+            if let index = machines.firstIndex(where: { ControlSelection.folded($0.name) == ControlSelection.folded(name) }) {
+                guard machines[index].address != address else { continue }
+                machines[index].address = address
+                changes.append("Connect to machine \(name) at \(address)")
+            } else {
+                machines.append(Machine(name: name, address: address))
+                changes.append("Add machine \(name) (\(address))")
+            }
+        }
+        try validate(document, machines: machines)
 
         var groups = currentGroups
         var repositories = currentRepositories
-        var changes: [String] = []
         var added: [RepositoryConfig] = []
         var listedGroupIDs: [UUID] = []
         var listedRepositoryIDs: [UUID: [UUID]] = [:]
@@ -56,10 +72,10 @@ public enum SetupPlanner {
             guard let setupRepositories = setupGroup.repositories else { continue }
             var listed: [UUID] = []
             for setupRepository in setupRepositories {
-                let path = expanded(setupRepository.path)
-                let canonical = canonicalPath(path)
+                let (path, machineID) = try place(setupRepository, machines: machines)
+                let location = locationKey(path, on: machineID)
 
-                if let index = repositories.firstIndex(where: { canonicalPath($0.path) == canonical }) {
+                if let index = repositories.firstIndex(where: { $0.locationKey == location }) {
                     let row = repositories[index]
                     if row.isAutoManaged || row.parentRepositoryID != nil {
                         repositories[index].isAutoManaged = false
@@ -79,13 +95,14 @@ public enum SetupPlanner {
                     var row = RepositoryConfig(
                         displayName: URL(fileURLWithPath: path).lastPathComponent,
                         path: path,
+                        machineID: machineID,
                         groupID: groupID
                     )
                     let fieldLines = try update(&row, from: setupRepository)
                     repositories.append(row)
                     added.append(row)
                     listed.append(row.id)
-                    changes.append("Add \(path) to \"\(name)\"")
+                    changes.append("Add \(ControlSelection.reference(to: row, machines: machines)) to \"\(name)\"")
                     changes += fieldLines
                 }
             }
@@ -108,7 +125,16 @@ public enum SetupPlanner {
             }
             for row in unlisted {
                 repositories.removeAll { $0.id == row.id || $0.parentRepositoryID == row.id }
-                changes.append("Stop tracking \(row.displayName) (\(row.path))")
+                changes.append("Stop tracking \(row.displayName) (\(ControlSelection.reference(to: row, machines: machines)))")
+            }
+
+            // Like groups, machines are only pruned by a file that lists some.
+            if let listed = document.machines.map({ Set($0.map { ControlSelection.folded($0.name) }) }) {
+                for machine in machines where !listed.contains(ControlSelection.folded(machine.name))
+                    && !repositories.contains(where: { $0.machineID == machine.id }) {
+                    machines.removeAll { $0.id == machine.id }
+                    changes.append("Remove machine \(machine.name)")
+                }
             }
         }
 
@@ -127,12 +153,19 @@ public enum SetupPlanner {
             changes.append("Order repositories in \"\(name)\": " + listed.compactMap { id in repositories.first { $0.id == id }?.displayName }.joined(separator: ", "))
         }
 
-        return SetupPlan(changes: changes, groups: groups, repositories: repositories, addedRepositories: added)
+        return SetupPlan(changes: changes, groups: groups, repositories: repositories, machines: machines, addedRepositories: added)
     }
 
     // MARK: - Validation
 
-    private static func validate(_ document: SetupDocument) throws {
+    /// Where a listed repository is: its path and, off this Mac, its machine.
+    private static func place(_ repository: SetupRepository, machines: [Machine]) throws -> (path: String, machineID: UUID?) {
+        guard let name = repository.machine else { return (expanded(repository.path), nil) }
+        let machine = try ControlSelection.machine(name, in: machines)
+        return (machine.expanded(repository.path), machine.id)
+    }
+
+    private static func validate(_ document: SetupDocument, machines: [Machine]) throws {
         guard document.version == SetupDocument.currentVersion else {
             throw ControlError(.invalid, "This setup file is version \(document.version); this Diffy reads version \(SetupDocument.currentVersion).")
         }
@@ -147,11 +180,11 @@ public enum SetupPlanner {
             for repository in group.repositories ?? [] {
                 _ = try TextSpec.plain(repository.path, what: "A repository path")
                 _ = try TextSpec.plain(repository.name ?? "", what: "A repository name")
-                let path = expanded(repository.path)
+                let (path, machineID) = try place(repository, machines: machines)
                 guard path.hasPrefix("/") else {
                     throw ControlError(.invalid, "Repository paths must be absolute (or start with ~): \"\(repository.path)\" in \"\(name)\".")
                 }
-                guard paths.insert(canonicalPath(path)).inserted else {
+                guard paths.insert(locationKey(path, on: machineID)).inserted else {
                     throw ControlError(.invalid, "The file lists \(repository.path) twice.")
                 }
             }
@@ -230,7 +263,7 @@ public enum SetupPlanner {
                 }
             }
             if let hidden = setup.hiddenWorktrees {
-                let dismissals = hidden.map { DismissedWorktree(path: expanded($0.path), branch: $0.branch) }
+                let dismissals = hidden.map { DismissedWorktree(path: repository.machineID == nil ? expanded($0.path) : $0.path, branch: $0.branch) }
                 if dismissals != repository.dismissedWorktrees {
                     lines.append("Set hidden worktrees under \(repository.displayName): \(dismissals.isEmpty ? "none" : dismissals.map(\.path).joined(separator: ", "))")
                     repository.dismissedWorktrees = dismissals

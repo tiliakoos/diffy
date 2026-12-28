@@ -26,6 +26,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         store.start()
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [store] _ in
+            MainActor.assumeIsolated { store.retryMachines() }
+        }
 
         let controlService = ControlService(store: store, launchAtLogin: launchAtLoginController)
         controlService.start()

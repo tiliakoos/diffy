@@ -56,6 +56,8 @@ public enum RepositoryRef: Codable, Hashable, Sendable {
     case path(String)
     /// A display name (case-insensitive) or a row id.
     case name(String)
+    /// `MACHINE:PATH`: an absolute path, or one starting with `~`, on another machine.
+    case remote(machine: String, path: String)
 }
 
 /// How a command names a group.
@@ -184,7 +186,8 @@ public enum ControlCommand: Codable, Hashable, Sendable {
     case removeGroup(GroupRef, choice: GroupRemovalChoice)
     case orderGroups([GroupRef])
 
-    case addRepository(path: String, destination: DestinationRef, name: String?)
+    /// `machine` names the machine `path` is on; nil is this Mac.
+    case addRepository(path: String, machine: String? = nil, destination: DestinationRef, name: String?)
     case updateRepository(RepositoryRef, changes: RepositoryChanges)
     case moveRepository(RepositoryRef, destination: DestinationRef)
     case removeRepository(RepositoryRef)
@@ -192,7 +195,14 @@ public enum ControlCommand: Codable, Hashable, Sendable {
 
     case trackWorktree(RepositoryRef, destination: DestinationRef)
     case stopTrackingWorktree(RepositoryRef)
-    case restoreWorktree(path: String)
+    case restoreWorktree(path: String, machine: String? = nil)
+
+    case listMachines
+    case addMachine(address: String, name: String?)
+    case updateMachine(String, name: String?, address: String?)
+    case removeMachine(String, removeRepositories: Bool)
+    /// Look for repositories on a machine.
+    case scanMachine(String)
 
     case getSettings
     case updateSettings(SettingsChanges)
@@ -247,6 +257,8 @@ public enum ControlResult: Codable, Sendable {
     case settings(SettingsInfo)
     case setup(SetupDocument)
     case plan(ApplyReport)
+    case machines([MachineInfo])
+    case machine(MachineReport)
 }
 
 public struct ControlResponse: Codable, Sendable {

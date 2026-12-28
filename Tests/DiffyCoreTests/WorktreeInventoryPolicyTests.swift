@@ -33,7 +33,7 @@ final class WorktreeInventoryPolicyTests: XCTestCase {
 
         let desired = WorktreeInventoryPolicy.desiredAutoManagedChildren(parent: deployment, repositories: repositories, entries: entries)
 
-        XCTAssertEqual(desired.map(\.canonicalPath), ["/tmp/ablafemx-main"])
+        XCTAssertEqual(desired.map(\.location), ["/tmp/ablafemx-main"])
         XCTAssertEqual(desired.first?.entry.branch, .branch("main"))
     }
 
@@ -86,7 +86,7 @@ final class WorktreeInventoryPolicyTests: XCTestCase {
 
         XCTAssertEqual(WorktreeInventoryPolicy.familyOwnerID(repositories: repositories, entries: entries), main.id)
         XCTAssertEqual(
-            WorktreeInventoryPolicy.desiredAutoManagedChildren(parent: main, repositories: repositories, entries: entries).map(\.canonicalPath),
+            WorktreeInventoryPolicy.desiredAutoManagedChildren(parent: main, repositories: repositories, entries: entries).map(\.location),
             ["/tmp/t3/dolfinx"]
         )
         XCTAssertTrue(WorktreeInventoryPolicy.desiredAutoManagedChildren(parent: feat, repositories: repositories, entries: entries).isEmpty)
@@ -118,7 +118,7 @@ final class WorktreeInventoryPolicyTests: XCTestCase {
 
         let desired = WorktreeInventoryPolicy.desiredAutoManagedChildren(parent: main, repositories: [main], entries: entries)
 
-        XCTAssertEqual(desired.map(\.canonicalPath), ["/tmp/other"])
+        XCTAssertEqual(desired.map(\.location), ["/tmp/other"])
         XCTAssertTrue(WorktreeInventoryPolicy.staleDismissals(of: main, entries: entries).isEmpty)
     }
 
@@ -147,7 +147,7 @@ final class WorktreeInventoryPolicyTests: XCTestCase {
 
         let desired = WorktreeInventoryPolicy.desiredAutoManagedChildren(parent: main, repositories: [main], entries: entries)
 
-        XCTAssertEqual(desired.map(\.canonicalPath), ["/tmp/wt"])
+        XCTAssertEqual(desired.map(\.location), ["/tmp/wt"])
         XCTAssertEqual(WorktreeInventoryPolicy.staleDismissals(of: main, entries: entries), main.dismissedWorktrees)
     }
 

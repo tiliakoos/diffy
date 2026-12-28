@@ -64,6 +64,8 @@ public struct RepositoryInfo: Codable, Hashable, Sendable {
     public var id: UUID
     public var name: String
     public var path: String
+    /// The machine it is on; absent for this Mac.
+    public var machine: String?
     public var kind: RepositoryKind
     public var groupID: UUID
     public var groupName: String
@@ -76,10 +78,11 @@ public struct RepositoryInfo: Codable, Hashable, Sendable {
     /// Worktrees under this row the user chose to stop tracking.
     public var hiddenWorktrees: [HiddenWorktreeInfo]
 
-    public init(repository: RepositoryConfig, groups: [RepositoryGroup], repositories: [RepositoryConfig]) {
+    public init(repository: RepositoryConfig, groups: [RepositoryGroup], repositories: [RepositoryConfig], machines: [Machine] = []) {
         id = repository.id
         name = repository.displayName
         path = repository.path
+        machine = machines.first { $0.id == repository.machineID }?.name
         kind = repository.isAutoManaged ? .worktree : .repository
         groupID = repository.groupID
         groupName = groups.first { $0.id == repository.groupID }?.name ?? ""
@@ -138,6 +141,12 @@ public struct RepositoryStatus: Codable, Hashable, Sendable {
     public var id: UUID
     public var name: String
     public var path: String
+    /// The machine it is on; absent for this Mac.
+    public var machine: String?
+    /// True when that machine can't be reached: the counts are the last known ones.
+    public var offline: Bool?
+    /// When it last answered, while offline.
+    public var lastSeen: Date?
     public var kind: RepositoryKind
     public var parentName: String?
     public var countInTotals: Bool
@@ -158,10 +167,13 @@ public struct RepositoryStatus: Codable, Hashable, Sendable {
     /// Present with `--files`.
     public var files: [FileChange]?
 
-    public init(repository: RepositoryConfig, summary: RepoDiffSummary?, parentName: String?, pending: Bool, includeFiles: Bool) {
+    public init(repository: RepositoryConfig, summary: RepoDiffSummary?, parentName: String?, pending: Bool, includeFiles: Bool, machine: MachineInfo? = nil) {
         id = repository.id
         name = repository.displayName
         path = repository.path
+        self.machine = machine?.name
+        offline = machine.map { $0.status == .offline }
+        lastSeen = machine?.lastSeen
         kind = repository.isAutoManaged ? .worktree : .repository
         self.parentName = parentName
         countInTotals = !repository.isHidden
@@ -319,6 +331,58 @@ public struct SettingsInfo: Codable, Hashable, Sendable {
         self.launchAtLoginError = launchAtLoginError
         self.appVersion = appVersion
         self.stateFile = stateFile
+    }
+}
+
+public struct MachineInfo: Codable, Hashable, Sendable {
+    public enum Status: String, Codable, Sendable {
+        case connecting, connected, offline
+    }
+
+    public var id: UUID
+    public var name: String
+    public var address: String
+    public var status: Status
+    /// Changes show up at once; otherwise Diffy checks every 10 seconds.
+    public var live: Bool
+    /// Why it is offline.
+    public var error: String?
+    /// When it last answered, while offline (unknown if it hasn't since Diffy started).
+    public var lastSeen: Date?
+    public var repositoryCount: Int
+
+    public init(machine: Machine, status: Status, live: Bool, error: String?, lastSeen: Date?, repositoryCount: Int) {
+        id = machine.id
+        name = machine.name
+        address = machine.address
+        self.status = status
+        self.live = live
+        self.error = error
+        self.lastSeen = lastSeen
+        self.repositoryCount = repositoryCount
+    }
+}
+
+/// A machine and the repositories found on it, as `diffy repo add` takes them.
+public struct MachineReport: Codable, Hashable, Sendable {
+    public struct Found: Codable, Hashable, Sendable {
+        public var reference: String
+        public var tracked: Bool
+
+        public init(reference: String, tracked: Bool) {
+            self.reference = reference
+            self.tracked = tracked
+        }
+    }
+
+    public var message: String
+    public var machine: MachineInfo
+    public var found: [Found]
+
+    public init(message: String, machine: MachineInfo, found: [Found]) {
+        self.message = message
+        self.machine = machine
+        self.found = found
     }
 }
 

@@ -85,7 +85,7 @@ final class ControlService {
         case .removeGroup(let ref, let choice): .change(try removeGroup(ref, choice: choice))
         case .orderGroups(let refs): .change(try orderGroups(refs))
 
-        case .addRepository(let path, let destination, let name): .change(try await addRepository(path, destination: destination, name: name))
+        case .addRepository(let path, let machine, let destination, let name): .change(try await addRepository(path, machine: machine, destination: destination, name: name))
         case .updateRepository(let ref, let changes): .change(try updateRepository(ref, changes: changes))
         case .moveRepository(let ref, let destination): .change(try moveRepository(ref, destination: destination))
         case .removeRepository(let ref): .change(try removeRepository(ref))
@@ -93,12 +93,18 @@ final class ControlService {
 
         case .trackWorktree(let ref, let destination): .change(try trackWorktree(ref, destination: destination))
         case .stopTrackingWorktree(let ref): .change(try stopTrackingWorktree(ref))
-        case .restoreWorktree(let path): .change(try restoreWorktree(path))
+        case .restoreWorktree(let path, let machine): .change(try restoreWorktree(path, machine: machine))
+
+        case .listMachines: .machines(store.machines.map(store.machineInfo))
+        case .addMachine(let address, let name): .machine(try await addMachine(address, name: name))
+        case .updateMachine(let ref, let name, let address): .machines(try await updateMachine(ref, name: name, address: address))
+        case .removeMachine(let ref, let removeRepositories): .change(try removeMachine(ref, removeRepositories: removeRepositories))
+        case .scanMachine(let ref): .machine(try await scanMachine(ref))
 
         case .getSettings: .settings(settings())
         case .updateSettings(let changes): .settings(try updateSettings(changes))
 
-        case .exportSetup: .setup(SetupDocument(groups: store.groups, repositories: store.repositories))
+        case .exportSetup: .setup(SetupDocument(groups: store.groups, repositories: store.repositories, machines: store.machines))
         case .applySetup(let document, let dryRun, let prune): .plan(try await apply(document, dryRun: dryRun, prune: prune))
         }
     }
@@ -133,6 +139,7 @@ final class ControlService {
             }.map(\.id)
         }
         if query.refresh {
+            store.retryMachines()
             inScope().forEach(store.refresh(repositoryID:))
         }
         await store.waitForRefreshes(of: inScope, timeout: refreshWait)
@@ -153,7 +160,8 @@ final class ControlService {
                         summary: store.summaries[row.id],
                         parentName: row.parentRepositoryID.flatMap { id in store.repositories.first { $0.id == id }?.displayName },
                         pending: store.isRefreshing(row.id),
-                        includeFiles: query.includeFiles
+                        includeFiles: query.includeFiles,
+                        machine: store.machine(for: row).map(store.machineInfo)
                     )
                 }
             )
@@ -170,7 +178,7 @@ final class ControlService {
     }
 
     private func repositoryInfo(_ repository: RepositoryConfig) -> RepositoryInfo {
-        RepositoryInfo(repository: repository, groups: store.groups, repositories: store.repositories)
+        RepositoryInfo(repository: repository, groups: store.groups, repositories: store.repositories, machines: store.machines)
     }
 
     private func repositoryInfos(in groupRef: GroupRef?) throws -> [RepositoryInfo] {
@@ -181,9 +189,9 @@ final class ControlService {
     private func history(_ ref: RepositoryRef, limit: Int?, sha: String?) async throws -> HistoryReport {
         let repository = try repository(ref)
         let limit = try CommitLimitSpec.validate(limit ?? repository.recentCommitLimit)
-        let client = gitClient
+        let git = store.gitAccess(for: repository)
         let commits = try await Task.detached(priority: .userInitiated) {
-            try client.recentCommits(repository, limit: limit)
+            try await git.run { try $0.recentCommits(repository, limit: limit) }
         }.value
 
         guard let sha else {
@@ -203,7 +211,7 @@ final class ControlService {
             throw ControlError(.ambiguous, "\(sha) matches \(matches.count) commits; use more digits.")
         }
         let files = try await Task.detached(priority: .userInitiated) {
-            try client.commitDetails(repository, sha: commit.sha)
+            try await git.run { try $0.commitDetails(repository, sha: commit.sha) }
         }.value
         return HistoryReport(repositoryName: repository.displayName, path: repository.path, limit: limit, commits: commits, sha: commit.sha, files: files)
     }
@@ -304,16 +312,20 @@ final class ControlService {
 
     // MARK: - Repositories
 
-    private func addRepository(_ rawPath: String, destination: DestinationRef, name: String?) async throws -> ChangeReport {
-        let path = try TextSpec.plain(rawPath, what: "A path")
+    private func addRepository(_ rawPath: String, machine machineName: String?, destination: DestinationRef, name: String?) async throws -> ChangeReport {
+        var path = try TextSpec.plain(rawPath, what: "A path")
         let displayName = try name.map { try repositoryName($0) }
-        let existing = store.repositories.first { canonicalPath($0.path) == canonicalPath(path) }
+        let machineID = try machineName.map { try machine($0).id }
+        if let machineID { path = try await resolve(path, on: machineID) }
+        let location = locationKey(path, on: machineID)
+        let existing = store.repositories.first { $0.locationKey == location }
         if let existing, !existing.isAutoManaged {
             let group = store.groups.first { $0.id == existing.groupID }?.name ?? ""
             throw ControlError(.invalid, "\(existing.displayName) is already tracked, in \"\(group)\". Use `diffy repo move` to change its group.")
         }
-        if existing == nil {
+        if existing == nil, machineID == nil {
             let client = gitClient
+            let path = path
             do {
                 try await Task.detached(priority: .userInitiated) { try client.validateRepository(path: path) }.value
             } catch {
@@ -326,6 +338,7 @@ final class ControlService {
         do {
             row = try store.insertRepository(
                 path: path,
+                on: machineID,
                 destination: storeDestination,
                 newGroupName: newGroupName,
                 displayName: displayName,
@@ -459,19 +472,84 @@ final class ControlService {
             throw ControlError(.invalid, "\(repository.displayName) isn't a discovered worktree. Use `diffy repo remove` to stop tracking it.")
         }
         store.dismissWorktree(repositoryID: repository.id)
-        return ChangeReport(message: "Hid worktree \(repository.displayName). Bring it back with `diffy worktree restore \(repository.path)`.")
+        return ChangeReport(message: "Hid worktree \(repository.displayName). Bring it back with `diffy worktree restore \(ControlSelection.reference(to: repository, machines: store.machines))`.")
     }
 
-    private func restoreWorktree(_ rawPath: String) throws -> ChangeReport {
-        let path = try TextSpec.plain(rawPath, what: "A path")
-        let wanted = canonicalPath(path)
-        for row in store.repositories {
-            if let dismissal = row.dismissedWorktrees.first(where: { canonicalPath($0.path) == wanted }) {
+    private func restoreWorktree(_ rawPath: String, machine machineName: String?) throws -> ChangeReport {
+        var path = try TextSpec.plain(rawPath, what: "A path")
+        let machine = try machineName.map(machine)
+        if let machine { path = machine.expanded(path) }
+        let wanted = locationKey(path, on: machine?.id)
+        for row in store.repositories where row.machineID == machine?.id {
+            if let dismissal = row.dismissedWorktrees.first(where: { locationKey($0.path, on: machine?.id) == wanted }) {
                 store.restoreWorktree(dismissal, from: row.id)
                 return ChangeReport(message: "Showing the worktree at \(dismissal.path) under \(row.displayName) again.", repositories: [repositoryInfo(row)])
             }
         }
         throw ControlError(.notFound, "No hidden worktree at \(path). `diffy repos` lists hidden worktrees under each repository.")
+    }
+
+    // MARK: - Machines
+
+    private func machine(_ name: String) throws -> Machine {
+        try ControlSelection.machine(name, in: store.machines)
+    }
+
+    private func addMachine(_ address: String, name: String?) async throws -> MachineReport {
+        let machine: Machine
+        do {
+            machine = try await store.addMachine(address: address, name: name)
+        } catch let error as StoreError {
+            throw ControlError(.invalid, error.message)
+        }
+        return try await report(on: machine, message: "Connected to \(machine.name).")
+    }
+
+    private func scanMachine(_ name: String) async throws -> MachineReport {
+        try await report(on: try machine(name), message: "")
+    }
+
+    private func report(on machine: Machine, message: String) async throws -> MachineReport {
+        let found = try await store.findRepositories(on: machine.id).map {
+            MachineReport.Found(reference: "\(machine.name):\($0.path)", tracked: $0.isTracked)
+        }
+        let count = found.isEmpty ? "No repositories found within four folders of its home folder." : "Found \(found.count) \(found.count == 1 ? "repository" : "repositories")."
+        return MachineReport(message: message.isEmpty ? count : message + " " + count, machine: store.machineInfo(machine), found: found)
+    }
+
+    private func updateMachine(_ ref: String, name: String?, address: String?) async throws -> [MachineInfo] {
+        guard name != nil || address != nil else {
+            throw ControlError(.invalid, "Nothing to change. Pass --name or --address.")
+        }
+        let id = try machine(ref).id
+        do {
+            try store.updateMachine(id, name: name, address: address)
+        } catch let error as StoreError {
+            throw ControlError(.invalid, error.message)
+        }
+        if let link = store.links[id] { await store.waitUntilSettled(link) }
+        return store.machines.filter { $0.id == id }.map(store.machineInfo)
+    }
+
+    private func removeMachine(_ ref: String, removeRepositories: Bool) throws -> ChangeReport {
+        let machine = try machine(ref)
+        let count = store.machineInfo(machine).repositoryCount
+        guard count == 0 || removeRepositories else {
+            throw ControlError(.invalid, "\(machine.name) has \(count) tracked \(count == 1 ? "repository" : "repositories"). Pass --remove-repos to stop tracking \(count == 1 ? "it" : "them") too.")
+        }
+        store.removeMachine(machine.id)
+        return ChangeReport(message: "Removed \(machine.name)" + (count > 0 ? " and stopped tracking its \(count) \(count == 1 ? "repository" : "repositories")" : "") + ". Nothing on it changed.")
+    }
+
+    private func resolve(_ path: String, on machineID: UUID) async throws -> String {
+        let name = store.machines.first { $0.id == machineID }?.name ?? ""
+        do {
+            return try await store.resolve(path, on: machineID)
+        } catch is GitClientError {
+            throw ControlError(.invalid, "\(name):\(path) isn't a git working tree.")
+        } catch let error as MachineUnavailable {
+            throw ControlError(.failed, "\(name) can't be reached: \(error.message)")
+        }
     }
 
     // MARK: - Settings
@@ -520,13 +598,59 @@ final class ControlService {
 
     // MARK: - Setup files
 
-    private func apply(_ document: SetupDocument, dryRun: Bool, prune: Bool) async throws -> ApplyReport {
-        var plan = try SetupPlanner.plan(document, groups: store.groups, repositories: store.repositories, prune: prune)
+    /// Paths on other machines, as those machines know them. A machine the file adds is
+    /// connected for this and handed back, so applying doesn't sign in twice.
+    private func resolved(_ document: SetupDocument) async throws -> (SetupDocument, [MachineLink]) {
+        var document = document
+        var newLinks: [MachineLink] = []
+        do {
+            for setup in document.machines ?? [] {
+                let known = store.machines.first { ControlSelection.folded($0.name) == ControlSelection.folded(setup.name) }
+                if let known, known.address == setup.address { continue }
+                var machine = try known ?? Machine(name: MachineSpec.name(setup.name), address: "")
+                machine.address = try MachineSpec.address(setup.address)
+                newLinks.append(store.makeLink(machine))
+            }
+            newLinks.forEach { $0.connect() }
+            for link in newLinks { await store.waitUntilSettled(link) }
+
+            for group in document.groups.indices {
+                for index in (document.groups[group].repositories ?? []).indices {
+                    guard let setup = document.groups[group].repositories?[index], let name = setup.machine else { continue }
+                    let link = newLinks.first { ControlSelection.folded($0.machine.name) == ControlSelection.folded(name) }
+                    if link == nil, (try? repository(.remote(machine: name, path: setup.path))) != nil { continue }
+                    guard let link = try link ?? store.links[machine(name).id] else { continue }
+                    await store.waitUntilSettled(link)
+                    guard link.state.status == .connected, let connection = link.connection else {
+                        throw ControlError(.failed, "\(name) can't be reached, so nothing was applied: \(link.state.problem?.message ?? "it didn't answer.")")
+                    }
+                    do {
+                        document.groups[group].repositories?[index].path = try await offload(link.queue) { try connection.resolve(setup.path) }
+                    } catch is GitClientError {
+                        throw ControlError(.invalid, "Not a git working tree, so nothing was applied: \(name):\(setup.path)")
+                    }
+                }
+            }
+        } catch {
+            newLinks.forEach { $0.disconnect() }
+            throw error
+        }
+        return (document, newLinks)
+    }
+
+    private func apply(_ original: SetupDocument, dryRun: Bool, prune: Bool) async throws -> ApplyReport {
+        let (document, newLinks) = try await resolved(original)
+        var kept = false
+        defer { if !kept { newLinks.forEach { $0.disconnect() } } }
+        func makePlan() throws -> SetupPlan {
+            try SetupPlanner.plan(document, groups: store.groups, repositories: store.repositories, machines: store.machines, prune: prune)
+        }
+        var plan = try makePlan()
         if dryRun || plan.changes.isEmpty {
             return ApplyReport(dryRun: dryRun, changes: plan.changes)
         }
 
-        let paths = plan.addedRepositories.map(\.path)
+        let paths = plan.addedRepositories.filter { $0.machineID == nil }.map(\.path)
         let client = gitClient
         let invalid = await Task.detached(priority: .userInitiated) {
             paths.filter { (try? client.validateRepository(path: $0)) == nil }
@@ -537,13 +661,20 @@ final class ControlService {
 
         // The setup may have changed while git ran; plan again and apply only if nothing new
         // needs checking.
-        plan = try SetupPlanner.plan(document, groups: store.groups, repositories: store.repositories, prune: prune)
-        guard Set(plan.addedRepositories.map(\.path)).isSubset(of: Set(paths)) else {
+        plan = try makePlan()
+        guard Set(plan.addedRepositories.filter { $0.machineID == nil }.map(\.path)).isSubset(of: Set(paths)) else {
             throw ControlError(.failed, "Diffy's setup changed while checking the file; run the command again.")
         }
         guard !plan.changes.isEmpty else { return ApplyReport(dryRun: false, changes: []) }
 
-        store.replaceConfiguration(groups: plan.groups, repositories: plan.repositories)
+        // The plan made its own ids for new machines; give each its connected link.
+        for link in newLinks {
+            guard let machine = plan.machines.first(where: { ControlSelection.folded($0.name) == ControlSelection.folded(link.machine.name) }) else { continue }
+            link.update(machine)
+            store.adopt(link)
+        }
+        kept = true
+        store.replaceConfiguration(groups: plan.groups, repositories: plan.repositories, machines: plan.machines)
         await store.waitForRefreshes(of: { [store] in store.repositories.map(\.id) }, timeout: refreshWait)
         return ApplyReport(dryRun: false, changes: plan.changes)
     }
@@ -551,11 +682,11 @@ final class ControlService {
     // MARK: - Resolution
 
     private func repository(_ ref: RepositoryRef) throws -> RepositoryConfig {
-        try ControlSelection.repository(ref, in: store.repositories)
+        try ControlSelection.repository(ref, in: store.repositories, machines: store.machines)
     }
 
     private func group(_ ref: GroupRef) throws -> RepositoryGroup {
-        try ControlSelection.group(ref, groups: store.groups, repositories: store.repositories)
+        try ControlSelection.group(ref, groups: store.groups, repositories: store.repositories, machines: store.machines)
     }
 
     private func resolve(_ destination: DestinationRef) throws -> (RepositoryDestination, String?) {

@@ -7,6 +7,8 @@ public struct RepositoryConfig: Identifiable, Codable, Hashable, Sendable {
     public var id: UUID
     public var displayName: String
     public var path: String
+    /// The machine `path` is on; nil for this Mac.
+    public var machineID: UUID?
     public var editor: EditorPreference
     public var groupID: UUID
     public var isHidden: Bool
@@ -23,6 +25,7 @@ public struct RepositoryConfig: Identifiable, Codable, Hashable, Sendable {
         id: UUID = UUID(),
         displayName: String,
         path: String,
+        machineID: UUID? = nil,
         editor: EditorPreference = .systemDefault,
         groupID: UUID,
         isHidden: Bool = false,
@@ -34,6 +37,7 @@ public struct RepositoryConfig: Identifiable, Codable, Hashable, Sendable {
         self.id = id
         self.displayName = displayName
         self.path = path
+        self.machineID = machineID
         self.editor = editor
         self.groupID = groupID
         self.isHidden = isHidden
@@ -47,6 +51,7 @@ public struct RepositoryConfig: Identifiable, Codable, Hashable, Sendable {
         case id
         case displayName
         case path
+        case machineID
         case editor
         case groupID
         case isHidden
@@ -61,6 +66,7 @@ public struct RepositoryConfig: Identifiable, Codable, Hashable, Sendable {
         id = try container.decode(UUID.self, forKey: .id)
         displayName = try container.decode(String.self, forKey: .displayName)
         path = try container.decode(String.self, forKey: .path)
+        machineID = try container.decodeIfPresent(UUID.self, forKey: .machineID)
         editor = try container.decodeIfPresent(EditorPreference.self, forKey: .editor) ?? .systemDefault
         groupID = try container.decode(UUID.self, forKey: .groupID)
         isHidden = try container.decodeIfPresent(Bool.self, forKey: .isHidden) ?? false
@@ -77,6 +83,7 @@ public struct RepositoryConfig: Identifiable, Codable, Hashable, Sendable {
         try container.encode(id, forKey: .id)
         try container.encode(displayName, forKey: .displayName)
         try container.encode(path, forKey: .path)
+        try container.encodeIfPresent(machineID, forKey: .machineID)
         try container.encode(editor, forKey: .editor)
         try container.encode(groupID, forKey: .groupID)
         try container.encode(isHidden, forKey: .isHidden)

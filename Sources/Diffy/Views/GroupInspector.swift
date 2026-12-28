@@ -105,6 +105,9 @@ struct GroupInspector: View {
                             RepositoryRow(
                                 repository: repository,
                                 summary: store.summaries[repository.id],
+                                machine: MachineMark(repository, in: store),
+                                path: store.machine(for: repository)?.abbreviated(repository.path)
+                                    ?? (repository.path as NSString).abbreviatingWithTildeInPath,
                                 colors: group.diffColors,
                                 isIncluded: inclusionBinding(for: repository),
                                 onSettings: { onRepositorySettings(repository.id) },
@@ -260,6 +263,8 @@ struct GroupInspector: View {
 private struct RepositoryRow: View {
     let repository: RepositoryConfig
     let summary: RepoDiffSummary?
+    let machine: MachineMark?
+    let path: String
     let colors: DiffColors
     @Binding var isIncluded: Bool
     let onSettings: () -> Void
@@ -275,12 +280,15 @@ private struct RepositoryRow: View {
         HStack(spacing: 10) {
             Image(nsImage: Self.folderIcon)
             VStack(alignment: .leading, spacing: 1) {
-                Text(repository.displayName)
-                    .fontWeight(.medium)
-                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(repository.displayName)
+                        .fontWeight(.medium)
+                        .lineLimit(1)
+                    if repository.parentRepositoryID == nil, let machine { MachineTag(name: machine.name) }
+                }
                 HStack(spacing: 4) {
                     BranchSubtitle(branch: summary?.branch)
-                    Text((repository.path as NSString).abbreviatingWithTildeInPath)
+                    Text(path)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -291,7 +299,11 @@ private struct RepositoryRow: View {
 
             Spacer()
 
-            status
+            if machine?.isOffline == true {
+                LastSeenText(date: machine?.lastSeen).font(.caption).foregroundStyle(.tertiary)
+            } else {
+                status
+            }
 
             Button(action: onSettings) {
                 Image(systemName: "info.circle")
