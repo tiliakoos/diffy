@@ -50,7 +50,7 @@ diffy repo add build-box:~/code/api --group Work
 
 Or use **Add Machine** in the Diffy window. Add as many as you like. The address is whatever you'd type after `ssh`; signing in must work without a password prompt, and the machine needs `git` and Python 3.
 
-Diffy keeps one SSH connection open per machine and runs a small Python script through it, in memory: nothing is installed or written there. The script runs the same read-only git commands and reports changes, which show up in about a second on Linux (every 10 seconds elsewhere). Only file names, line counts, branches and commit subjects come back, never file contents. While a machine is offline its last counts stay, dimmed, and Diffy reconnects by itself.
+Diffy keeps one SSH connection open per machine and runs a small Python script through it, in memory: nothing is installed or written there. The script runs the same read-only git commands and reports changes, which show up usually within a second or two on Linux (every 10 seconds elsewhere). Only file names, line counts, branches and commit subjects come back, never file contents. While a machine is offline its last counts stay, dimmed, and Diffy reconnects by itself.
 
 Files on another machine open in VS Code or Cursor over SSH, or with a custom command that uses `{host}` and `{path}`.
 
