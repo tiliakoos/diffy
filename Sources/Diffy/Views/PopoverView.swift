@@ -2,7 +2,8 @@ import AppKit
 import DiffyCore
 import SwiftUI
 
-/// Changes and history share the same checkout order and row geometry.
+/// One card per project, in Changes and History alike. Checkouts with something to show are
+/// listed in it; the quiet ones fold into one line.
 struct PopoverView: View {
     @ObservedObject var store: DiffyStore
     let groupID: UUID
@@ -16,13 +17,20 @@ struct PopoverView: View {
         case files(UUID, RecentCommitSummary)
     }
 
+    /// A card's top row, which is also where to grab the card, or a checkout listed inside it.
+    /// A project's id is its first checkout's, so the two need telling apart.
+    private enum Row: Equatable {
+        case card(UUID)
+        case checkout(UUID)
+    }
+
     @State private var segment: Segment = .changes
     @State private var shownFileLimits: [UUID: Int] = [:]
-    /// Open worktree folds, keyed by segment and parent.
+    /// Projects showing their quiet checkouts too, keyed by segment and project.
     @State private var openFolds: Set<String> = []
     @State private var copiedKey: String?
     @State private var pendingWorktreeRemoval: UUID?
-    @State private var hoveredRow: UUID?
+    @State private var hoveredRow: Row?
 
     // Drag to reorder (see `PlatterReorder`).
     @State private var reorder: PlatterReorder?
@@ -116,12 +124,8 @@ struct PopoverView: View {
         store.orderedRepositories(in: groupID, includeHidden: false)
     }
 
-    private var topLevel: [RepositoryConfig] {
-        repositories.filter { $0.parentRepositoryID == nil }
-    }
-
-    private func children(of id: UUID) -> [RepositoryConfig] {
-        repositories.filter { $0.parentRepositoryID == id }
+    private var projects: [Project] {
+        store.projects(in: groupID, includeHidden: false)
     }
 
     private var singleRepository: RepositoryConfig? {
@@ -166,34 +170,20 @@ struct PopoverView: View {
             && !summary.unstagedFiles.contains(where: \.isVisibleInMenu)
     }
 
-    private func isAllPushed(_ repository: RepositoryConfig) -> Bool {
-        guard let commits = store.commitHistories[repository.id]?.commits, !commits.isEmpty else { return false }
-        return commits.allSatisfy { if case .onUpstream = $0.publicationStatus { true } else { false } }
+    /// Whether History has something to say about a checkout: commits to push, or a failure.
+    private func needsPush(_ repository: RepositoryConfig) -> Bool {
+        let history = store.commitHistories[repository.id]
+        return store.summaries[repository.id]?.errorMessage != nil
+            || history?.errorMessage != nil
+            || history?.commits.contains(where: isLocalOnly) == true
     }
 
-    /// Worktrees in your order, with a trailing run of two or more quiet ones split off to fold.
-    /// Only the tail folds, so nothing ever changes position.
-    private func foldSplit(_ kids: [RepositoryConfig], isQuiet: (RepositoryConfig) -> Bool) -> (shown: [RepositoryConfig], tail: [RepositoryConfig]) {
-        var cut = kids.count
-        while cut > 0, isQuiet(kids[cut - 1]) {
-            cut -= 1
-        }
-        let tail = Array(kids[cut...])
-        return tail.count >= 2 ? (Array(kids[..<cut]), tail) : (kids, [])
+    private func isLocalOnly(_ commit: RecentCommitSummary) -> Bool {
+        if case .localOnly = commit.publicationStatus { true } else { false }
     }
 
-    private func foldKey(_ parentID: UUID) -> String {
-        "\(segment == .changes ? "changes" : "history"):\(parentID.uuidString)"
-    }
-
-    private func visibleChildren(of parentID: UUID) -> [RepositoryConfig] {
-        let (shown, tail) = foldSplit(children(of: parentID), isQuiet: isClean)
-        return openFolds.contains(foldKey(parentID)) ? shown + tail : shown
-    }
-
-    /// The rows on screen in the Changes list, each top-level row followed by its visible worktrees.
-    private var visibleRows: [RepositoryConfig] {
-        topLevel.flatMap { [$0] + visibleChildren(of: $0.id) }
+    private func foldKey(_ project: Project) -> String {
+        "\(segment == .changes ? "changes" : "history"):\(project.id.uuidString)"
     }
 
     // MARK: - Header
@@ -288,6 +278,7 @@ struct PopoverView: View {
             let fades = scrollMetrics.content - scrollMetrics.offset - scrollMetrics.viewport > 4
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
+                    offlineNotice
                     switch segment {
                     case .changes: changes
                     case .history: history
@@ -357,7 +348,7 @@ struct PopoverView: View {
                         fileSections(files, limit: shownLimit(for: single), in: single)
                         pagingRow(for: single, total: files.count)
                     }
-                    .environment(\.countLanes, lanes(for: [single]))
+                    .environment(\.countLanes, projects.first.map(lanes(for:)) ?? CountLanes())
                     .opacity(store.isOffline(single) ? 0.55 : 1)
                 }
             } else if let mark, mark.isOffline {
@@ -369,9 +360,9 @@ struct PopoverView: View {
                 checking
             }
         } else {
-            ForEach(topLevel) { repository in
-                reorderable(repository, isChild: false) {
-                    family(repository)
+            ForEach(projects) { project in
+                reorderable(project.id) {
+                    card(project)
                 }
             }
         }
@@ -386,98 +377,202 @@ struct PopoverView: View {
         }
     }
 
-    private func family(_ repository: RepositoryConfig) -> some View {
-        let kids = children(of: repository.id)
-        let (shown, tail) = foldSplit(kids, isQuiet: isClean)
-        let key = foldKey(repository.id)
-        let isOpen = openFolds.contains(key)
-        return VStack(alignment: .leading, spacing: 0) {
-            checkout(repository)
-            if !kids.isEmpty {
+    @ViewBuilder
+    private func card(_ project: Project) -> some View {
+        Group {
+            if project.checkouts.count == 1 {
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(isOpen ? shown + tail : shown) { child in
-                        reorderable(child, isChild: true) {
-                            VStack(alignment: .leading, spacing: 0) {
-                                checkout(child)
-                            }
-                        }
-                    }
-                    if !tail.isEmpty {
-                        DisclosureRow(
-                            title: isOpen ? "Hide \(tail.count) clean worktrees" : "\(tail.count) clean worktrees",
-                            isExpanded: isOpen
-                        ) {
-                            toggleFold(key)
-                        }
-                    }
+                    checkout(project.checkouts[0], in: project)
                 }
-                .modifier(WorktreeGuide(expanded: isOpen || !shown.isEmpty))
+                .padding(.bottom, isClean(project.checkouts[0]) ? 0 : 6)
+            } else {
+                checkouts(of: project)
             }
         }
-        .padding(.bottom, kids.isEmpty && !isClean(repository) ? 6 : 0)
-        .environment(\.countLanes, lanes(for: [repository] + kids))
+        .environment(\.countLanes, lanes(for: project))
         .modifier(RepositoryCard())
     }
 
-    /// One pair of count columns for a repository and its worktrees: the widest total or file count.
-    private func lanes(for repositories: [RepositoryConfig]) -> CountLanes {
+    /// A project with several checkouts: its totals, then the checkouts that have changes. The
+    /// rest are one line, or nothing at all when the whole project is clean.
+    private func checkouts(of project: Project) -> some View {
+        let unread = project.checkouts.filter { store.summaries[$0.id] == nil }
+        let clean = project.checkouts.filter(isClean)
+        let changed = project.checkouts.filter { store.summaries[$0.id] != nil && !isClean($0) }
+        let isOpen = openFolds.contains(foldKey(project))
+        let quiet = clean.count + unread.count
+        let quietTitle = [
+            clean.isEmpty ? nil : "\(clean.count) clean checkout\(clean.count == 1 ? "" : "s")",
+            unread.isEmpty ? nil : "\(unread.count) not read yet",
+        ].compactMap { $0 }.joined(separator: ", ")
+        return VStack(alignment: .leading, spacing: 0) {
+            projectRow(project, changed: changed, unread: unread, quietTitle: quietTitle)
+            if !changed.isEmpty || isOpen {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(isOpen ? project.checkouts : changed) { repository in
+                        checkout(repository, in: project)
+                    }
+                    if quiet > 0 {
+                        DisclosureRow(title: isOpen ? "Hide \(quietTitle)" : quietTitle, isExpanded: isOpen) {
+                            toggleFold(foldKey(project))
+                        }
+                    }
+                }
+                .modifier(WorktreeGuide(expanded: true))
+            }
+        }
+    }
+
+    private func projectRow(_ project: Project, changed: [RepositoryConfig], unread: [RepositoryConfig], quietTitle: String) -> some View {
+        let summaries = changed.compactMap { store.summaries[$0.id]?.menuSummary }
+        let added = summaries.reduce(0) { $0 + $1.addedLines }
+        let removed = summaries.reduce(0) { $0 + $1.removedLines }
+        let folds = changed.isEmpty
+        let row = Row.card(project.id)
+        return handle(row, on: HStack(spacing: 6) {
+            Button {
+                toggleFold(foldKey(project))
+            } label: {
+                Text(project.name)
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if showsActions(row) {
+                if canReorder { dragGrip }
+                actionsMenu(for: project.name) { projectMenuItems(project, quietTitle: folds ? quietTitle : nil) }
+            }
+            if added + removed > 0 {
+                FileCounts(added: added, removed: removed, isBinary: false, hidesZero: true, colors: colors)
+                    .fontWeight(.medium)
+            } else if changed.isEmpty {
+                if let waiting = unread.first(where: { !store.isOffline($0) }) ?? unread.first {
+                    unreadMark(for: waiting)
+                } else {
+                    cleanMark
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+        .help(folds ? "\(quietTitle). Click to \(openFolds.contains(foldKey(project)) ? "hide" : "show")." : "")
+        .contextMenu { projectMenuItems(project, quietTitle: folds ? quietTitle : nil) })
+    }
+
+    @ViewBuilder
+    private func projectMenuItems(_ project: Project, quietTitle: String?) -> some View {
+        if let quietTitle {
+            Button((openFolds.contains(foldKey(project)) ? "Hide " : "Show ") + quietTitle) { toggleFold(foldKey(project)) }
+            Divider()
+        }
+        ForEach(project.checkouts) { repository in
+            Menu(menuTitle(repository)) { repositoryMenuItems(repository) }
+        }
+    }
+
+    private func menuTitle(_ repository: RepositoryConfig) -> String {
+        let branch = branchLabel(distinctBranch(store.summaries[repository.id]?.branch, for: repository))
+        let place = store.machine(for: repository).map { " on \($0.name)" } ?? ""
+        return repository.displayName + (branch.map { " (\($0))" } ?? "") + place
+    }
+
+    private func showsActions(_ row: Row) -> Bool {
+        guard let reorder else { return hoveredRow == row }
+        return row == .card(reorder.id)
+    }
+
+    /// Hover tracking and, for a card's top row, dragging the card.
+    private func handle(_ row: Row, on content: some View) -> some View {
+        var id: UUID?
+        if case .card(let card) = row { id = card }
+        return content
+            .onHover { hovering in
+                if hovering {
+                    hoveredRow = row
+                } else if hoveredRow == row {
+                    hoveredRow = nil
+                }
+            }
+            .modifier(ReorderHandle(
+                isEnabled: id != nil && canReorder,
+                isDragging: id != nil && reorder?.id == id,
+                gesture: reorderGesture(for: id ?? groupID),
+                onHover: { _ in }
+            ))
+    }
+
+    /// One pair of count columns for a card: the widest total or file count in it.
+    private func lanes(for project: Project) -> CountLanes {
         var counts: [(added: Int, removed: Int)] = []
-        for repository in repositories {
+        var total = (added: 0, removed: 0)
+        for repository in project.checkouts {
             guard let summary = store.summaries[repository.id]?.menuSummary, summary.errorMessage == nil else { continue }
-            counts.append((summary.addedLines, summary.removedLines))
+            total.added += summary.addedLines
+            total.removed += summary.removedLines
             for file in summary.stagedFiles + summary.unstagedFiles {
                 counts.append((file.addedLines, file.removedLines))
             }
         }
-        return CountLanes(counts)
+        return CountLanes(counts + [total])
     }
 
     @ViewBuilder
-    private func checkout(_ repository: RepositoryConfig) -> some View {
+    private func checkout(_ repository: RepositoryConfig, in project: Project) -> some View {
         let summary = store.summaries[repository.id]?.menuSummary
-        repositoryRow(repository, summary: summary)
+        repositoryRow(repository, summary: summary, in: project)
         if let summary, summary.errorMessage == nil {
             repositoryFiles(repository, summary: summary)
                 .opacity(store.isOffline(repository) ? 0.55 : 1)
         }
     }
 
-    private func repositoryRow(_ repository: RepositoryConfig, summary: RepoDiffSummary?) -> some View {
+    private func repositoryRow(_ repository: RepositoryConfig, summary: RepoDiffSummary?, in project: Project) -> some View {
         let error = summary?.errorMessage
-        let showsActions = reorder == nil ? hoveredRow == repository.id : reorder?.id == repository.id
-        let reorderable = canReorder(repository)
-        return HStack(spacing: 6) {
-            CheckoutLabel(repository: repository, branch: error == nil ? summary?.branch : nil, machine: MachineMark(repository, in: store))
-            if showsActions {
-                if reorderable {
-                    Image(systemName: "line.3.horizontal")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 16, height: 20)
-                        .help("Drag to reorder")
-                        .accessibilityHidden(true)
-                }
-                repositoryMenu(repository)
+        let row = project.checkouts.count == 1 ? Row.card(repository.id) : .checkout(repository.id)
+        return handle(row, on: HStack(spacing: 6) {
+            CheckoutLabel(
+                repository: repository,
+                branch: error == nil ? summary?.branch : nil,
+                machine: MachineMark(repository, in: store),
+                project: project
+            )
+            if showsActions(row) {
+                if canReorder, project.checkouts.count == 1 { dragGrip }
+                actionsMenu(for: repository.displayName) { repositoryMenuItems(repository) }
             }
             repositoryTrailing(repository, summary: summary)
                 .opacity(store.isOffline(repository) ? 0.55 : 1)
         }
         .padding(.horizontal, 8)
         .help(error ?? "")
-        .onHover { hovering in
-            if hovering {
-                hoveredRow = repository.id
-            } else if hoveredRow == repository.id {
-                hoveredRow = nil
-            }
+        .contextMenu { repositoryMenuItems(repository) })
+    }
+
+    private var dragGrip: some View {
+        Image(systemName: "line.3.horizontal")
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(.secondary)
+            .frame(width: 16, height: 20)
+            .help("Drag to reorder")
+            .accessibilityHidden(true)
+    }
+
+    private var cleanMark: some View {
+        Image(systemName: "checkmark")
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(.secondary)
+            .accessibilityLabel("No changes")
+    }
+
+    @ViewBuilder
+    private func unreadMark(for repository: RepositoryConfig) -> some View {
+        if store.isOffline(repository) {
+            Text("\u{2013}").foregroundStyle(.secondary).accessibilityLabel("Not read yet")
+        } else {
+            ProgressView().controlSize(.mini)
         }
-        .contextMenu { repositoryMenuItems(repository) }
-        .modifier(ReorderHandle(
-            isEnabled: reorderable,
-            isDragging: reorder?.id == repository.id,
-            gesture: reorderGesture(for: repository.id),
-            onHover: { _ in }
-        ))
     }
 
     @ViewBuilder
@@ -489,10 +584,7 @@ struct PopoverView: View {
                 .fixedSize()
         } else if let summary {
             if summary.stagedFiles.isEmpty && summary.unstagedFiles.isEmpty {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel("No changes")
+                cleanMark
             } else if summary.addedLines + summary.removedLines > 0 {
                 FileCounts(
                     added: summary.addedLines,
@@ -503,10 +595,8 @@ struct PopoverView: View {
                 )
                 .fontWeight(.medium)
             }
-        } else if store.isOffline(repository) {
-            Text("\u{2013}").foregroundStyle(.secondary).accessibilityLabel("Not read yet")
         } else {
-            ProgressView().controlSize(.mini)
+            unreadMark(for: repository)
         }
     }
 
@@ -650,50 +740,78 @@ struct PopoverView: View {
 
     @ViewBuilder
     private var history: some View {
-        ForEach(topLevel) { repository in
-            historyFamily(repository)
-                .modifier(RepositoryCard())
+        ForEach(projects) { project in
+            Group {
+                if project.checkouts.count == 1 {
+                    historyEntry(project.checkouts[0], in: project)
+                } else {
+                    historyCheckouts(of: project)
+                }
+            }
+            .onAppear {
+                project.checkouts.forEach { store.loadRecentCommits(repositoryID: $0.id) }
+            }
+            .modifier(RepositoryCard())
         }
     }
 
-    private func historyFamily(_ repository: RepositoryConfig) -> some View {
-        let kids = children(of: repository.id)
-        let (shown, tail) = foldSplit(kids, isQuiet: isAllPushed)
-        let key = foldKey(repository.id)
-        let isOpen = openFolds.contains(key)
+    /// A project with several checkouts: the ones with something to push, the rest behind a click.
+    private func historyCheckouts(of project: Project) -> some View {
+        let shown = project.checkouts.filter(needsPush)
+        let quiet = project.checkouts.filter { !needsPush($0) }
+        let noUpstream = quiet.filter { store.commitHistories[$0.id]?.commits.first?.publicationStatus == .noUpstream }.count
+        let quietTitle = [
+            quiet.count > noUpstream ? "\(quiet.count - noUpstream) pushed" : nil,
+            noUpstream > 0 ? "\(noUpstream) without upstream" : nil,
+        ].compactMap { $0 }.joined(separator: ", ")
+        let isOpen = openFolds.contains(foldKey(project))
         return VStack(alignment: .leading, spacing: 0) {
-            historyEntry(repository)
-            if !kids.isEmpty {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(isOpen ? shown + tail : shown) { child in
-                        historyEntry(child)
+            Button {
+                toggleFold(foldKey(project))
+            } label: {
+                HStack(spacing: 6) {
+                    Text(project.name)
+                        .font(.system(size: 12, weight: .medium))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                    if shown.isEmpty {
+                        Group {
+                            Text(quietTitle).fixedSize()
+                            Image(systemName: "chevron.right").rotationEffect(.degrees(isOpen ? 90 : 0))
+                        }
+                        .foregroundStyle(.secondary)
                     }
-                    if !tail.isEmpty {
-                        DisclosureRow(
-                            title: isOpen ? "Hide \(tail.count) pushed worktrees" : "\(tail.count) worktrees, all pushed",
-                            isExpanded: isOpen
-                        ) {
-                            toggleFold(key)
+                }
+                .font(.system(size: 11))
+                .padding(.horizontal, 8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if isOpen || !shown.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(isOpen ? project.checkouts : shown) { historyEntry($0, in: project) }
+                    if !shown.isEmpty, !quiet.isEmpty {
+                        DisclosureRow(title: isOpen ? "Hide \(quietTitle)" : quietTitle, isExpanded: isOpen) {
+                            toggleFold(foldKey(project))
                         }
                     }
                 }
-                .modifier(WorktreeGuide(expanded: isOpen || !shown.isEmpty))
+                .modifier(WorktreeGuide(expanded: true))
             }
         }
     }
 
-    @ViewBuilder
-    private func historyEntry(_ repository: RepositoryConfig) -> some View {
+    private func historyEntry(_ repository: RepositoryConfig, in project: Project) -> some View {
         HistoryRow(
             repository: repository,
             branch: store.summaries[repository.id]?.branch,
             machine: MachineMark(repository, in: store),
+            project: project,
             history: store.commitHistories[repository.id],
             errorTitle: store.summaries[repository.id]?.errorMessage.map { errorTitle(for: $0, in: repository) },
             onOpen: { segment = .commits(repository.id) }
         )
         .contextMenu { repositoryMenuItems(repository) }
-        .onAppear { store.loadRecentCommits(repositoryID: repository.id) }
     }
 
     @ViewBuilder
@@ -704,7 +822,7 @@ struct PopoverView: View {
             } else {
                 if selected == nil {
                     HistoryRow(repository: repository, branch: store.summaries[id]?.branch,
-                               machine: MachineMark(repository, in: store),
+                               machine: MachineMark(repository, in: store), project: nil,
                                history: store.commitHistories[id], errorTitle: nil, onOpen: nil)
                         .contextMenu { repositoryMenuItems(repository) }
                 }
@@ -725,14 +843,11 @@ struct PopoverView: View {
 
     // MARK: - Reordering
 
-    /// A row (or a family) that can be dragged among its siblings. Rows only move by offset while
-    /// dragging; the store's order changes once, on drop. A top-level drag moves whole families,
-    /// so worktrees apply an offset only when a worktree is the one being dragged.
-    private func reorderable<Content: View>(_ repository: RepositoryConfig, isChild: Bool, @ViewBuilder content: () -> Content) -> some View {
-        let id = repository.id
-        let applies = reorder != nil && reorderMovesChildren == isChild
-        let isMoving = applies && reorder?.isMoving(id) == true
-        let offset = applies ? (reorder?.offset(for: id, scrollOffset: scrollMetrics.offset) ?? 0) : 0
+    /// A card that can be dragged among the others. Cards only move by offset while dragging;
+    /// the store's order changes once, on drop.
+    private func reorderable<Content: View>(_ id: UUID, @ViewBuilder content: () -> Content) -> some View {
+        let isMoving = reorder?.id == id
+        let offset = reorder?.offset(for: id, scrollOffset: scrollMetrics.offset) ?? 0
         let tracksPointer = isMoving && reorder?.settledTranslation == nil
         return content()
             .background {
@@ -756,23 +871,15 @@ struct PopoverView: View {
             .animation(tracksPointer ? nil : .snappy(duration: 0.2), value: offset)
             .zIndex(isMoving ? 1 : 0)
             .accessibilityAction(named: "Move Up") {
-                store.moveRepository(id, by: -1, includeHidden: false)
+                store.moveProject(id, in: groupID, by: -1, includeHidden: false)
             }
             .accessibilityAction(named: "Move Down") {
-                store.moveRepository(id, by: 1, includeHidden: false)
+                store.moveProject(id, in: groupID, by: 1, includeHidden: false)
             }
     }
 
-    /// Whether the current drag is reordering one parent's worktrees.
-    private var reorderMovesChildren: Bool {
-        guard let id = reorder?.id else { return false }
-        return repositories.first { $0.id == id }?.parentRepositoryID != nil
-    }
-
-    private func canReorder(_ repository: RepositoryConfig) -> Bool {
-        singleRepository == nil
-            && segment == .changes
-            && visibleRows.filter { $0.parentRepositoryID == repository.parentRepositoryID }.count > 1
+    private var canReorder: Bool {
+        segment == .changes && projects.count > 1
     }
 
     private func reorderGesture(for id: UUID) -> some Gesture {
@@ -782,7 +889,7 @@ struct PopoverView: View {
                 if reorder == nil {
                     reorder = PlatterReorder(
                         id: id,
-                        rows: visibleRows,
+                        siblings: projects.map(\.id),
                         frames: platterFrames,
                         spacing: 0,
                         scrollOffset: scrollMetrics.offset
@@ -803,9 +910,8 @@ struct PopoverView: View {
             }
     }
 
-    /// Glide the grabbed rows into their slot, then commit the order with no animation, so
-    /// the rows already drawn in their new places don't move again. Folded worktrees keep their
-    /// place at the end: the store reorders only the siblings it's given.
+    /// Glide the grabbed card into its slot, then commit the order with no animation, so the
+    /// cards already drawn in their new places don't move again.
     private func finishReorder() {
         guard var drag = reorder else { return }
         let target = drag.targetIndex(scrollOffset: scrollMetrics.offset)
@@ -818,7 +924,8 @@ struct PopoverView: View {
             transaction.disablesAnimations = true
             withTransaction(transaction) {
                 if let order {
-                    store.reorderSiblings(order)
+                    let byID = Dictionary(projects.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                    store.reorderProjects(order.compactMap { byID[$0] })
                 }
                 reorder = nil
             }
@@ -915,9 +1022,9 @@ struct PopoverView: View {
         }
     }
 
-    private func repositoryMenu(_ repository: RepositoryConfig) -> some View {
+    private func actionsMenu<Items: View>(for name: String, @ViewBuilder items: () -> Items) -> some View {
         Menu {
-            repositoryMenuItems(repository)
+            items()
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 12, weight: .semibold))
@@ -928,10 +1035,30 @@ struct PopoverView: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .help("More actions")
-        .accessibilityLabel("More actions for \(repository.displayName)")
+        .accessibilityLabel("More actions for \(name)")
     }
 
     // MARK: - States
+
+    /// One line per machine that doesn't answer, instead of one on each of its checkouts.
+    @ViewBuilder
+    private var offlineNotice: some View {
+        if singleRepository == nil {
+            let away = Set(repositories.filter(store.isOffline).compactMap(\.machineID))
+            ForEach(store.machines.filter { away.contains($0.id) }) { machine in
+                HStack(spacing: 6) {
+                    Image(systemName: "wifi.slash")
+                    Text(machine.name).lineLimit(1)
+                    LastSeenText(date: store.machineStates[machine.id]?.lastSeen).fixedSize()
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
+                .padding(.bottom, 8)
+                .help(store.machineStates[machine.id]?.problem?.message ?? "Its counts are the last known ones.")
+            }
+        }
+    }
 
     /// A single repository that can't be read: a plain title, git's own text underneath.
     private func errorBox(_ message: String, in repository: RepositoryConfig) -> some View {

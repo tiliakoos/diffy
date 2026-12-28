@@ -58,6 +58,47 @@ final class MachineTests: XCTestCase {
         }
     }
 
+    func testCheckoutsHereAndOnAMachineAreOneProjectUntilKeptSeparate() async throws {
+        func checkout(_ path: String, origin: String) throws -> String {
+            let url = try TestGit.makeRepository(at: directory.appendingPathComponent(path))
+            try TestGit.run(["remote", "add", "origin", origin], in: url)
+            return url.path
+        }
+        let here = try checkout("mac/app", origin: "git@github.com:me/app.git")
+        let there = try checkout("code/app", origin: "https://token@github.com/me/app")
+        try TestGit.run(["worktree", "add", "-q", "-b", "fix", directory.path + "/code/fix"], in: URL(fileURLWithPath: there))
+        try "one\ntwo\n".write(toFile: here + "/tracked.txt", atomically: true, encoding: .utf8)
+
+        let group = store.addGroup(name: "Work")
+        let other = try TestGit.makeRepository(at: directory.appendingPathComponent("mac/other"))
+        store.addRepository(path: here, destination: .existingGroup(group.id))
+        store.addRepository(path: other.path, destination: .existingGroup(group.id))
+        let machine = try await store.addMachine(address: "me@build-box", name: nil)
+        store.addRepository(path: there, on: machine.id, destination: .existingGroup(group.id))
+
+        let projects = { self.store.projects(in: group.id, includeHidden: false) }
+        await wait("one project") { projects().map(\.name) == ["app", "other"] && projects()[0].checkouts.count == 3 }
+        let settings = try String(contentsOf: directory.appendingPathComponent("repositories.json"), encoding: .utf8)
+        XCTAssertFalse(settings.contains("token"), "credentials in a remote's URL are never stored")
+
+        guard case .status(let report) = try await service.execute(.status(StatusQuery(repository: .name("app")))) else { return XCTFail() }
+        XCTAssertEqual(report.groups.flatMap(\.repositories).map(\.name), ["app", "app", "fix"], "a project's name covers every checkout")
+        XCTAssertEqual(Set(report.groups.flatMap(\.repositories).map(\.projectID)).count, 1)
+
+        store.moveProject(projects()[0].id, in: group.id, by: 1, includeHidden: false)
+        XCTAssertEqual(store.orderedRepositories(in: group.id, includeHidden: false).map(\.displayName), ["other", "app", "app", "fix"], "a project moves with all its checkouts")
+
+        // Away, or after a restart, it stays together: the origin is remembered.
+        try setReachable(false)
+        let restarted = DiffyStore(storageURL: directory.appendingPathComponent("repositories.json"))
+        restarted.load()
+        XCTAssertEqual(restarted.projects(in: group.id, includeHidden: false).map(\.name), ["other", "app"])
+
+        _ = try await service.execute(.updateRepository(.remote(machine: "build-box", path: there), changes: RepositoryChanges(separate: true)))
+        XCTAssertEqual(projects().map(\.checkouts.count), [1, 1, 2])
+        await expectError(.updateRepository(.name("fix"), changes: RepositoryChanges(separate: true)), containing: "worktree track")
+    }
+
     func testAddScanTrackLoseAndRemoveAMachine() async throws {
         let repo = try TestGit.makeRepository(at: directory.appendingPathComponent("code/app"))
         try TestGit.run(["worktree", "add", "-q", "-b", "fix", directory.appendingPathComponent("code/app-fix").path], in: repo)

@@ -14,7 +14,8 @@ A small native macOS menu bar app that shows live git diff stats for your reposi
 </p>
 
 - **Groups**: each group of repositories is one coloured badge with its total `+added / −removed` lines, or `±` when clean.
-- **Changes**: click a badge for the branch and changed files of each repository; click a file to open it in your editor. Worktrees are found automatically.
+- **Changes**: click a badge for the changed files of each project; click a file to open it in your editor. Worktrees are found automatically.
+- **One entry per project**: clones, worktrees and copies on other machines with the same `origin` show together, and only the checkouts with changes are listed.
 - **History**: recent commits and their files, with unpushed ones marked. Diffy never fetches.
 - **Other machines**: repositories on a server or another Linux box join the same groups, tagged with the machine's name.
 - **`diffy` command**: everything the window does, for terminals and coding agents.
@@ -50,7 +51,7 @@ diffy repo add build-box:~/code/api --group Work
 
 Or use **Add Machine** in the Diffy window. Add as many as you like. The address is whatever you'd type after `ssh`; signing in must work without a password prompt, and the machine needs `git` and Python 3.
 
-Diffy keeps one SSH connection open per machine and runs a small Python script through it, in memory: nothing is installed or written there. The script runs the same read-only git commands and reports changes, which show up usually within a second or two on Linux (every 10 seconds elsewhere). Only file names, line counts, branches and commit subjects come back, never file contents. While a machine is offline its last counts stay, dimmed, and Diffy reconnects by itself.
+Diffy keeps one SSH connection open per machine and runs a small Python script through it, in memory: nothing is installed or written there. The script runs the same read-only git commands and reports changes, which show up usually within a second or two on Linux (every 10 seconds elsewhere). Only file names, line counts, branches, commit subjects and the address of `origin` come back, never file contents. While a machine is offline its last counts stay, dimmed, and Diffy reconnects by itself.
 
 Files on another machine open in VS Code or Cursor over SSH, or with a custom command that uses `{host}` and `{path}`.
 

@@ -113,13 +113,16 @@ final class ControlService {
 
     private func status(_ query: StatusQuery) async throws -> StatusReport {
         var groups: [RepositoryGroup]
-        var onlyRepository: RepositoryConfig?
+        var onlyRows: Set<UUID>?
 
         if query.all {
             groups = store.groups
+        } else if case .name(let name)? = query.repository, let project = project(named: name) {
+            onlyRows = Set(project.roots.map(\.id))
+            groups = store.groups.filter { $0.id == project.roots[0].groupID }
         } else if let ref = query.repository {
             let repository = try repository(ref)
-            onlyRepository = repository
+            onlyRows = [repository.id]
             groups = store.groups.filter { $0.id == repository.groupID }
         } else if let ref = query.group {
             groups = [try group(ref)]
@@ -134,8 +137,8 @@ final class ControlService {
         let inScope: () -> [UUID] = { [store] in
             store.repositories.filter { row in
                 guard groupIDs.contains(row.groupID) else { return false }
-                guard let only = onlyRepository else { return true }
-                return row.id == only.id || row.parentRepositoryID == only.id
+                guard let onlyRows else { return true }
+                return onlyRows.contains(row.id) || row.parentRepositoryID.map(onlyRows.contains) == true
             }.map(\.id)
         }
         if query.refresh {
@@ -149,19 +152,22 @@ final class ControlService {
         let scope = Set(inScope())
         return StatusReport(groups: groups.map { group in
             let totals = store.aggregateVisibleTotals(groupID: group.id)
-            let rows = store.orderedRepositories(in: group.id, includeHidden: true).filter { scope.contains($0.id) }
+            let rows = store.projects(in: group.id, includeHidden: true).flatMap { project in
+                project.checkouts.filter { scope.contains($0.id) }.map { (row: $0, project: project) }
+            }
             return GroupStatus(
                 group: groupInfo(group),
                 added: totals.added,
                 removed: totals.removed,
-                repositories: rows.map { row in
+                repositories: rows.map { row, project in
                     RepositoryStatus(
                         repository: row,
                         summary: store.summaries[row.id],
                         parentName: row.parentRepositoryID.flatMap { id in store.repositories.first { $0.id == id }?.displayName },
                         pending: store.isRefreshing(row.id),
                         includeFiles: query.includeFiles,
-                        machine: store.machine(for: row).map(store.machineInfo)
+                        machine: store.machine(for: row).map(store.machineInfo),
+                        project: project
                     )
                 }
             )
@@ -178,12 +184,20 @@ final class ControlService {
     }
 
     private func repositoryInfo(_ repository: RepositoryConfig) -> RepositoryInfo {
-        RepositoryInfo(repository: repository, groups: store.groups, repositories: store.repositories, machines: store.machines)
+        let project = store.projects(in: repository.groupID, includeHidden: true).first { $0.checkouts.contains { $0.id == repository.id } }
+        return RepositoryInfo(repository: repository, groups: store.groups, repositories: store.repositories, machines: store.machines, project: project)
+    }
+
+    /// The one project with this name, so `diffy status app` covers its checkouts everywhere.
+    private func project(named name: String) -> Project? {
+        let matches = store.groups.flatMap { store.projects(in: $0.id, includeHidden: true) }
+            .filter { ControlSelection.folded($0.name) == ControlSelection.folded(name) }
+        return matches.count == 1 ? matches[0] : nil
     }
 
     private func repositoryInfos(in groupRef: GroupRef?) throws -> [RepositoryInfo] {
         let groups = try groupRef.map { [try group($0)] } ?? store.groups
-        return groups.flatMap { store.orderedRepositories(in: $0.id, includeHidden: true) }.map(repositoryInfo)
+        return groups.flatMap { store.projects(in: $0.id, includeHidden: true) }.flatMap(\.checkouts).map(repositoryInfo)
     }
 
     private func history(_ ref: RepositoryRef, limit: Int?, sha: String?) async throws -> HistoryReport {
@@ -370,18 +384,22 @@ final class ControlService {
 
     private func updateRepository(_ ref: RepositoryRef, changes: RepositoryChanges) throws -> ChangeReport {
         guard !changes.isEmpty else {
-            throw ControlError(.invalid, "Nothing to change. Pass --name, --count-in-totals, --editor or --commit-limit.")
+            throw ControlError(.invalid, "Nothing to change. Pass --name, --count-in-totals, --editor, --commit-limit or --separate.")
         }
         let repository = try repository(ref)
         let name = try changes.name.map { try repositoryName($0) }
         if name != nil, repository.isAutoManaged {
             throw ControlError(.invalid, "\(repository.displayName) is a discovered worktree, named after its branch. Track it separately first (`diffy worktree track`).")
         }
+        if changes.separate != nil, repository.isAutoManaged {
+            throw ControlError(.invalid, "\(repository.displayName) is a discovered worktree and shows with its repository. To give it its own entry, use `diffy worktree track`.")
+        }
         let editor = try changes.editor.map { try EditorSpec.parse($0) }
         let limit = try changes.recentCommitLimit.map { try CommitLimitSpec.validate($0) }
 
         if let name { store.renameRepository(repository.id, to: name) }
         if let count = changes.countInTotals { store.setHidden(repository.id, isHidden: !count) }
+        if let separate = changes.separate { store.setKeptSeparate(repository.id, separate) }
         if let editor { store.updateEditor(for: repository, editor: editor) }
         if let limit { store.updateRecentCommitLimit(for: repository.id, limit: limit) }
 

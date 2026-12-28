@@ -26,6 +26,7 @@ struct HistoryRow: View {
     let repository: RepositoryConfig
     let branch: BranchInfo?
     let machine: MachineMark?
+    let project: Project?
     let history: CommitHistoryState?
     let errorTitle: String?
     let onOpen: (() -> Void)?
@@ -46,7 +47,7 @@ struct HistoryRow: View {
     private var label: some View {
         let commits = history?.commits ?? []
         return HStack(spacing: 6) {
-            CheckoutLabel(repository: repository, branch: branch, machine: machine)
+            CheckoutLabel(repository: repository, branch: branch, machine: machine, project: project)
             Group {
                 if let errorTitle {
                     Text(errorTitle).foregroundStyle(.orange)

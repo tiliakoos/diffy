@@ -112,8 +112,8 @@ final class CommandLineParserTests: XCTestCase {
             .addRepository(path: "/srv/portal", destination: .newGroup(name: "Clients"), name: nil)
         )
         XCTAssertEqual(
-            try request(["repo", "set", "--count-in-totals", "no", "--editor", "command:code {path}", "--commit-limit", "12"]),
-            .updateRepository(.path("/Users/me/code/app"), changes: RepositoryChanges(countInTotals: false, editor: "command:code {path}", recentCommitLimit: 12))
+            try request(["repo", "set", "--count-in-totals", "no", "--editor", "command:code {path}", "--commit-limit", "12", "--separate", "yes"]),
+            .updateRepository(.path("/Users/me/code/app"), changes: RepositoryChanges(countInTotals: false, editor: "command:code {path}", recentCommitLimit: 12, separate: true))
         )
         XCTAssertEqual(try request(["repo", "move", "api", "--new-group", "APIs"]), .moveRepository(.name("api"), destination: .newGroup(name: "APIs")))
         XCTAssertEqual(try request(["repo", "remove"]), .removeRepository(.path("/Users/me/code/app")))

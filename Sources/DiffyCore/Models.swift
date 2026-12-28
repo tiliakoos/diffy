@@ -20,6 +20,11 @@ public struct RepositoryConfig: Identifiable, Codable, Hashable, Sendable {
     /// Linked worktrees the user stopped tracking from this repository's family. Only
     /// meaningful on user-added rows; Diffy skips matching worktrees when auto-discovering.
     public var dismissedWorktrees: [DismissedWorktree]
+    /// What the repository's `origin` points at (see `OriginURL`), as last read. Rows sharing it
+    /// are one project. Kept so they stay together while a machine is away.
+    public var origin: String?
+    /// The user wants this row as a project of its own.
+    public var isKeptSeparate: Bool
 
     public init(
         id: UUID = UUID(),
@@ -32,7 +37,9 @@ public struct RepositoryConfig: Identifiable, Codable, Hashable, Sendable {
         parentRepositoryID: UUID? = nil,
         isAutoManaged: Bool = false,
         recentCommitLimit: Int = RepositoryConfig.defaultRecentCommitLimit,
-        dismissedWorktrees: [DismissedWorktree] = []
+        dismissedWorktrees: [DismissedWorktree] = [],
+        origin: String? = nil,
+        isKeptSeparate: Bool = false
     ) {
         self.id = id
         self.displayName = displayName
@@ -45,6 +52,8 @@ public struct RepositoryConfig: Identifiable, Codable, Hashable, Sendable {
         self.isAutoManaged = isAutoManaged
         self.recentCommitLimit = Self.clampedRecentCommitLimit(recentCommitLimit)
         self.dismissedWorktrees = dismissedWorktrees
+        self.origin = origin
+        self.isKeptSeparate = isKeptSeparate
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -59,6 +68,8 @@ public struct RepositoryConfig: Identifiable, Codable, Hashable, Sendable {
         case isAutoManaged
         case recentCommitLimit
         case dismissedWorktrees
+        case origin
+        case isKeptSeparate
     }
 
     public init(from decoder: Decoder) throws {
@@ -76,6 +87,8 @@ public struct RepositoryConfig: Identifiable, Codable, Hashable, Sendable {
             try container.decodeIfPresent(Int.self, forKey: .recentCommitLimit) ?? Self.defaultRecentCommitLimit
         )
         dismissedWorktrees = try container.decodeIfPresent([DismissedWorktree].self, forKey: .dismissedWorktrees) ?? []
+        origin = try container.decodeIfPresent(String.self, forKey: .origin)
+        isKeptSeparate = try container.decodeIfPresent(Bool.self, forKey: .isKeptSeparate) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -93,6 +106,8 @@ public struct RepositoryConfig: Identifiable, Codable, Hashable, Sendable {
         if !dismissedWorktrees.isEmpty {
             try container.encode(dismissedWorktrees, forKey: .dismissedWorktrees)
         }
+        try container.encodeIfPresent(origin, forKey: .origin)
+        if isKeptSeparate { try container.encode(true, forKey: .isKeptSeparate) }
     }
 
     public static func clampedRecentCommitLimit(_ value: Int) -> Int {

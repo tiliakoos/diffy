@@ -202,9 +202,10 @@ struct CommandLineParser {
             let count = try tokens.takeValue("--count-in-totals").map { try boolean($0, flag: "--count-in-totals", topic: "repo set") }
             let editor = try tokens.takeValue("--editor")
             let limit = try tokens.takeValue("--commit-limit").map { try integer($0, flag: "--commit-limit", topic: "repo set") }
+            let separate = try tokens.takeValue("--separate").map { try boolean($0, flag: "--separate", topic: "repo set") }
             let repository = try tokens.nextPositional().map(repositoryRef) ?? hereRepository(topic: "repo set")
             try tokens.finish(topic: "repo set")
-            return .request(.updateRepository(repository, changes: RepositoryChanges(name: name, countInTotals: count, editor: editor, recentCommitLimit: limit)))
+            return .request(.updateRepository(repository, changes: RepositoryChanges(name: name, countInTotals: count, editor: editor, recentCommitLimit: limit, separate: separate)))
 
         case "move", "mv":
             guard let destination = try destination(&tokens, topic: "repo move") else {

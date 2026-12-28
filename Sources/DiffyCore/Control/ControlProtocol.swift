@@ -143,12 +143,15 @@ public struct RepositoryChanges: Codable, Hashable, Sendable {
     /// `default`, `app:<bundle id>` or `command:<shell command>`.
     public var editor: String?
     public var recentCommitLimit: Int?
+    /// Show it as a project of its own instead of with its other checkouts.
+    public var separate: Bool?
 
-    public init(name: String? = nil, countInTotals: Bool? = nil, editor: String? = nil, recentCommitLimit: Int? = nil) {
+    public init(name: String? = nil, countInTotals: Bool? = nil, editor: String? = nil, recentCommitLimit: Int? = nil, separate: Bool? = nil) {
         self.name = name
         self.countInTotals = countInTotals
         self.editor = editor
         self.recentCommitLimit = recentCommitLimit
+        self.separate = separate
     }
 
     public var isEmpty: Bool { self == RepositoryChanges() }

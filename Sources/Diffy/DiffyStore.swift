@@ -67,6 +67,8 @@ final class DiffyStore: ObservableObject {
     /// Replaces ssh in tests.
     var machineCommand: (executable: String, arguments: [String])?
     private var refreshRequestIDs: [UUID: UUID] = [:]
+    /// Rows whose `origin` was read since launch. One without an origin is asked again each time.
+    private var originsRead: Set<UUID> = []
     private var pollingTask: Task<Void, Never>?
     private let storageURL: URL
 
@@ -272,6 +274,7 @@ final class DiffyStore: ObservableObject {
 
         repositories[index].displayName = displayName
         repositories[index].path = path
+        repositories[index].origin = repositories.first { $0.id == oldParentID }?.origin
         repositories[index].groupID = groupID
         repositories[index].parentRepositoryID = nil
         repositories[index].isAutoManaged = false
@@ -310,6 +313,10 @@ final class DiffyStore: ObservableObject {
             throw StoreError("Only a discovered worktree can be tracked separately.")
         }
         let groupID = try destinationGroupID(for: destination, name: newGroupName ?? repository.displayName)
+        // Beside the project it came from, it would go straight back among its checkouts.
+        if groupID == repository.groupID, let index = repositories.firstIndex(where: { $0.id == repositoryID }) {
+            repositories[index].isKeptSeparate = true
+        }
         promoteAutoManagedRepository(
             repository,
             toPath: repository.path,
@@ -390,6 +397,14 @@ final class DiffyStore: ObservableObject {
         guard let index = repositories.firstIndex(where: { $0.id == repositoryID }) else { return }
         guard repositories[index].isHidden != isHidden else { return }
         repositories[index].isHidden = isHidden
+        updateSummaryRepository(repositories[index])
+        save()
+    }
+
+    func setKeptSeparate(_ repositoryID: UUID, _ isKeptSeparate: Bool) {
+        guard let index = repositories.firstIndex(where: { $0.id == repositoryID }) else { return }
+        guard repositories[index].isKeptSeparate != isKeptSeparate else { return }
+        repositories[index].isKeptSeparate = isKeptSeparate
         updateSummaryRepository(repositories[index])
         save()
     }
@@ -685,17 +700,25 @@ final class DiffyStore: ObservableObject {
         save()
     }
 
-    /// Move a row `offset` places among its siblings as one view lists them: the popover shows
-    /// only rows counted in totals, the main window shows all of them.
-    func moveRepository(_ repositoryID: UUID, by offset: Int, includeHidden: Bool) {
-        guard let groupID = repositories.first(where: { $0.id == repositoryID })?.groupID,
-              let order = RepositoryOrdering.siblingOrder(
-                  moving: repositoryID,
-                  by: offset,
-                  in: orderedRepositories(in: groupID, includeHidden: includeHidden)
-              )
-        else { return }
-        reorderSiblings(order)
+    /// A group's checkouts gathered into projects, in the user's order. The popover shows only
+    /// rows counted in totals, the main window shows all of them.
+    func projects(in groupID: UUID, includeHidden: Bool) -> [Project] {
+        Project.projects(in: orderedRepositories(in: groupID, includeHidden: includeHidden))
+    }
+
+    /// Put projects in this order; each brings all its checkouts along.
+    func reorderProjects(_ projects: [Project]) {
+        reorderSiblings(projects.flatMap(\.roots).map(\.id))
+    }
+
+    /// Move a project `offset` places among the ones one view lists.
+    func moveProject(_ projectID: UUID, in groupID: UUID, by offset: Int, includeHidden: Bool) {
+        var projects = projects(in: groupID, includeHidden: includeHidden)
+        guard let from = projects.firstIndex(where: { $0.id == projectID }) else { return }
+        let to = min(max(from + offset, 0), projects.count - 1)
+        guard to != from else { return }
+        projects.insert(projects.remove(at: from), at: to)
+        reorderProjects(projects)
     }
 
     /// Sums added/removed lines across a group's non-hidden repositories.
@@ -904,6 +927,7 @@ final class DiffyStore: ObservableObject {
         let useCachedBranchOnly = !isParentRefresh && cachedBranch != nil
 
         let git = gitAccess(for: repository)
+        let readsOrigin = isParentRefresh && (repository.origin == nil || !originsRead.contains(repository.id))
         Task.detached(priority: .utility) {
             do {
                 let branch: BranchInfo?
@@ -917,6 +941,10 @@ final class DiffyStore: ObservableObject {
                     branch = self.worktreeEntry(for: repository, in: fetched)?.branch
                 }
                 let summary = try await git.run { try $0.summarize(repository, branch: branch) }
+                // Outer nil: not asked, or the read failed, so the last known origin stays.
+                let origin: String?? = readsOrigin
+                    ? try? await git.run { String??.some(try $0.origin(path: repository.path)) }
+                    : nil
 
                 await MainActor.run {
                     guard self.refreshRequestIDs[repository.id] == requestID,
@@ -926,6 +954,7 @@ final class DiffyStore: ObservableObject {
                     if self.summaries[repository.id] != summary {
                         self.summaries[repository.id] = summary
                     }
+                    if let origin { self.setOrigin(origin, for: repository.id) }
                     if isParentRefresh, let entries {
                         if self.lastWorktreeEntries[parentID] != entries {
                             self.lastWorktreeEntries[parentID] = entries
@@ -948,6 +977,16 @@ final class DiffyStore: ObservableObject {
                 }
             }
         }
+    }
+
+    private func setOrigin(_ origin: String?, for repositoryID: UUID) {
+        originsRead.insert(repositoryID)
+        guard let index = repositories.firstIndex(where: { $0.id == repositoryID }),
+              repositories[index].origin != origin
+        else { return }
+        repositories[index].origin = origin
+        updateSummaryRepository(repositories[index])
+        save()
     }
 
     /// Add/remove auto-managed child rows so they mirror the family-owner policy.

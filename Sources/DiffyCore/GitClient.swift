@@ -174,6 +174,15 @@ public struct GitClient: @unchecked Sendable {
         return GitWorktreeParser.parse(output)
     }
 
+    /// Which project the repository is a checkout of (see `OriginURL`); nil without an `origin`.
+    public func origin(path: String) throws -> String? {
+        do {
+            return OriginURL.identity(try runner.run(GitCommandFactory.command(for: .originURL, repositoryPath: path)))
+        } catch GitClientError.commandFailed(let message) where message.isEmpty {
+            return nil // git exits 1 and says nothing when the setting isn't there
+        }
+    }
+
     public func validateRepository(path: String) throws {
         try requireFolder(path)
 

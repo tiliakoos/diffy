@@ -130,7 +130,7 @@ final class StatusItemManager: NSObject {
                 displayName: displayName,
                 added: added,
                 removed: removed,
-                visibleRepoCount: visibleRepos.count,
+                projectCount: Project.projects(in: visibleRepos).count,
                 colors: group.diffColors,
                 badgeLabel: group.badgeLabel,
                 errorCount: errorCount,
@@ -153,7 +153,7 @@ final class StatusItemManager: NSObject {
                         interface: interface
                     )
                     button.imagePosition = .imageOnly
-                    var tip = "\(displayName) — \(visibleRepos.count) visible \(visibleRepos.count == 1 ? "repo" : "repos")"
+                    var tip = "\(displayName) — \(newState.projectCount) \(newState.projectCount == 1 ? "project" : "projects")"
                     if errorCount > 0 {
                         tip += " (\(errorCount) with errors)"
                     }
@@ -466,7 +466,7 @@ struct BadgeState: Equatable {
     let displayName: String
     let added: Int
     let removed: Int
-    let visibleRepoCount: Int
+    let projectCount: Int
     let colors: DiffColors
     let badgeLabel: BadgeLabel?
     let errorCount: Int
