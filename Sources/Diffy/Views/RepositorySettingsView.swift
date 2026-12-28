@@ -169,6 +169,18 @@ struct RepositorySettingsView: View {
 
                 Toggle("Count toward group totals", isOn: inclusionBinding(for: repository))
                     .toggleStyle(.switch)
+
+                if !repository.isAutoManaged, repository.origin != nil {
+                    Toggle(isOn: Binding {
+                        !repository.isKeptSeparate
+                    } set: {
+                        store.setKeptSeparate(repository.id, !$0)
+                    }) {
+                        Text("Group with the project\u{2019}s other checkouts")
+                        Text("Checkouts in this group with the same origin show as one project.")
+                    }
+                    .toggleStyle(.switch)
+                }
             }
 
             if !repository.dismissedWorktrees.isEmpty {

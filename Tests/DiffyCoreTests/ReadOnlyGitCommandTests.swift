@@ -39,6 +39,11 @@ final class ReadOnlyGitCommandTests: XCTestCase {
         XCTAssertEqual(command.environment["GIT_OPTIONAL_LOCKS"], "0")
     }
 
+    func testOriginIsReadWithGetSoItCanNeverSetAnything() {
+        let command = GitCommandFactory.command(for: .originURL, repositoryPath: "/tmp/repo")
+        XCTAssertEqual(command.arguments.suffix(3), ["config", "--get", "remote.origin.url"])
+    }
+
     func testRecentCommitCommandShapesAndLimits() {
         let recent = GitCommandFactory.recentCommits(repositoryPath: "/tmp/repo", limit: 99)
         XCTAssertEqual(

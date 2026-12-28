@@ -14,7 +14,7 @@ final class StatusItemManagerTests: XCTestCase {
             displayName: displayName,
             added: added,
             removed: removed,
-            visibleRepoCount: 1,
+            projectCount: 1,
             colors: .default,
             badgeLabel: nil,
             errorCount: errorCount,

@@ -347,6 +347,18 @@ final class DiffyStoreBehaviorTests: XCTestCase {
         XCTAssertEqual(store.groups.first { $0.id == tracked.groupID }?.name, "feature")
     }
 
+    func testTrackSeparatelyInTheSameGroupKeepsItOutOfTheProjectItCameFrom() throws {
+        let (store, _, _) = try makeStoreWithDiscoveredWorktreeChild()
+        defer { store.stop() }
+        let child = try XCTUnwrap(store.repositories.first { $0.isAutoManaged })
+
+        store.trackWorktreeSeparately(repositoryID: child.id, destination: .existingGroup(child.groupID))
+        XCTAssertEqual(store.repositories.first { $0.id == child.id }?.isKeptSeparate, true)
+
+        store.setKeptSeparate(child.id, false)
+        XCTAssertEqual(store.repositories.first { $0.id == child.id }?.isKeptSeparate, false)
+    }
+
     func testRenameRepositoryTrimsAndIgnoresBlankAndAutoManagedRows() throws {
         let group = RepositoryGroup(name: "Group")
         let parent = RepositoryConfig(displayName: "parent", path: "/tmp/parent", groupID: group.id)
@@ -392,7 +404,7 @@ final class DiffyStoreBehaviorTests: XCTestCase {
         XCTAssertEqual(store.orderedRepositories(in: group.id, includeHidden: true).map(\.displayName), ["c", "a", "a1", "b"])
 
         // The popover lists only counted rows: moving `c` down one place passes `a`, not hidden `b`.
-        store.moveRepository(c.id, by: 1, includeHidden: false)
+        store.moveProject(c.id, in: group.id, by: 1, includeHidden: false)
         XCTAssertEqual(store.orderedRepositories(in: group.id, includeHidden: true).map(\.displayName), ["a", "a1", "c", "b"])
 
         store.reorderSiblings([a1.id, c.id])

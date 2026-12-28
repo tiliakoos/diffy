@@ -40,6 +40,46 @@ final class OutputFormatterTests: XCTestCase {
         """)
     }
 
+    func testCheckoutsOfOneProjectAreListedUnderItsName() {
+        let group = RepositoryGroup(name: "Work")
+        let box = Machine(name: "build-box", address: "me@build-box")
+        let here = RepositoryConfig(displayName: "app", path: "/code/app", groupID: group.id, origin: "me/app")
+        let there = RepositoryConfig(displayName: "app", path: "/srv/app", machineID: box.id, groupID: group.id, origin: "me/app")
+        let docs = RepositoryConfig(displayName: "docs", path: "/code/docs", groupID: group.id)
+        let projects = Project.projects(in: [here, docs, there])
+        let rows = projects.flatMap { project in project.checkouts.map { (project, $0) } }
+        let report = StatusReport(groups: [GroupStatus(
+            group: GroupInfo(group: group, position: 1, repositories: [here, docs, there]), added: 7, removed: 0,
+            repositories: rows.map { project, row in
+                RepositoryStatus(
+                    repository: row,
+                    summary: RepoDiffSummary(repository: row, addedLines: row.id == there.id ? 7 : 0, unstagedFiles: row.id == there.id
+                        ? [ChangedFileSummary(path: "a", displayStatus: "M", addedLines: 7, removedLines: 0, section: .unstaged)] : [],
+                        refreshedAt: now),
+                    parentName: nil, pending: false, includeFiles: false,
+                    machine: row.machineID == nil ? nil : MachineInfo(machine: box, status: .connected, live: true, error: nil, lastSeen: nil, repositoryCount: 1),
+                    project: project
+                )
+            }
+        )])
+        XCTAssertEqual(OutputFormatter.status(report, now: now), """
+        Work  +7 -0
+          app  +7 -0
+            app  ✓ clean
+            app [build-box]  +7 -0  1 file
+          docs  ✓ clean
+        """)
+
+        let infos = rows.map { RepositoryInfo(repository: $1, groups: [group], repositories: [here, docs, there], machines: [box], project: $0) }
+        XCTAssertEqual(OutputFormatter.repositories(infos), """
+        Work
+          app
+            app  /code/app
+            app  build-box:/srv/app
+          docs  /code/docs
+        """)
+    }
+
     func testBinaryOnlyChangesAndQuietGroupHeader() {
         let group = RepositoryGroup(name: "Art")
         let repo = RepositoryConfig(displayName: "assets", path: "/code/assets", groupID: group.id)

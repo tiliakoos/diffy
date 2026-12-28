@@ -122,6 +122,7 @@ final class ControlServiceTests: XCTestCase {
         let tracked = try await change(.trackWorktree(.path(worktree.path), destination: .group(.name("Work"))))
         XCTAssertEqual(tracked.repositories.first?.kind, .repository)
         XCTAssertEqual(tracked.groups.first?.name, "Work")
+        XCTAssertNil(tracked.repositories.first?.separate, "its repository is in another group")
         await expectError(.invalid, .trackWorktree(.path(worktree.path), destination: .group(.name("Work"))))
 
         let removed = try await change(.removeRepository(.path(worktree.path)))

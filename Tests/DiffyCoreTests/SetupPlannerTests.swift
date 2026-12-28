@@ -77,6 +77,18 @@ final class SetupPlannerTests: XCTestCase {
         XCTAssertTrue(plan.changes.contains("Open Client files with command:code {path}"), "a new row's editor command shows in the plan")
     }
 
+    func testSeparateIsExportedAndAppliedBothWays() throws {
+        let group = RepositoryGroup(name: "Work")
+        let row = RepositoryConfig(displayName: "app", path: "/code/app", groupID: group.id, origin: "me/app", isKeptSeparate: true)
+        var document = SetupDocument(groups: [group], repositories: [row])
+        XCTAssertEqual(document.groups[0].repositories?[0].separate, true)
+        document.groups[0].repositories?[0].separate = false
+        let plan = try SetupPlanner.plan(document, groups: [group], repositories: [row], prune: false)
+        XCTAssertFalse(plan.repositories[0].isKeptSeparate)
+        XCTAssertEqual(plan.repositories[0].origin, "me/app")
+        XCTAssertEqual(plan.changes.count, 1)
+    }
+
     func testMovingARepositoryTakesItsWorktreesAlong() throws {
         let (groups, repositories) = state()
         let document = SetupDocument(groups: [SetupGroup(name: "side", repositories: [SetupRepository(path: "/tmp/plan/app")])])

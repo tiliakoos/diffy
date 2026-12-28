@@ -58,8 +58,18 @@ enum OutputFormatter {
             if group.repositories.isEmpty {
                 lines.append("  no repositories")
             }
+            let shared = sharedProjects(group.repositories.filter { $0.kind == .repository }.map(\.projectID))
+            var currentProject: UUID?
             for row in group.repositories {
-                let indent = row.kind == .worktree ? "    └ " : "  "
+                let inProject = row.projectID.map(shared.contains) ?? false
+                if inProject, row.projectID != currentProject {
+                    let rows = group.repositories.filter { $0.projectID == row.projectID && $0.countInTotals }
+                    let added = rows.reduce(0) { $0 + $1.added }, removed = rows.reduce(0) { $0 + $1.removed }
+                    lines.append("  \(row.project ?? row.name)" + (added + removed > 0 ? "  " + counts(added: added, removed: removed) : ""))
+                }
+                currentProject = row.projectID
+                let outer = inProject ? "  " : ""
+                let indent = outer + (row.kind == .worktree ? "    └ " : "  ")
                 var line = indent + row.name
                 if let branch = row.branch, branch != row.name {
                     line += " (\(branch))"
@@ -71,7 +81,7 @@ enum OutputFormatter {
                 if !row.countInTotals { line += "  [not counted in totals]" }
                 lines.append(line)
                 for file in row.files ?? [] {
-                    let fileIndent = row.kind == .worktree ? "        " : "      "
+                    let fileIndent = outer + (row.kind == .worktree ? "        " : "      ")
                     var fileLine = fileIndent + file.status.padding(toLength: 10, withPad: " ", startingAt: 0) + file.path
                     if file.binary {
                         fileLine += "  binary"
@@ -86,6 +96,11 @@ enum OutputFormatter {
             }
             return lines.joined(separator: "\n")
         }.joined(separator: "\n\n")
+    }
+
+    /// Projects with more than one repository, which get a line of their own above them.
+    private static func sharedProjects(_ ids: [UUID?]) -> Set<UUID> {
+        Set(Dictionary(grouping: ids.compactMap { $0 }) { $0 }.filter { $1.count > 1 }.keys)
     }
 
     private static func rowState(_ row: RepositoryStatus, now: Date) -> String {
@@ -141,15 +156,21 @@ enum OutputFormatter {
         guard !repositories.isEmpty else { return "No repositories." }
         var lines: [String] = []
         var currentGroup: UUID?
+        let shared = sharedProjects(repositories.filter { $0.kind == .repository }.map(\.projectID))
+        var currentProject: UUID?
         for repository in repositories {
             if repository.groupID != currentGroup {
                 if currentGroup != nil { lines.append("") }
                 lines.append(repository.groupName)
                 currentGroup = repository.groupID
             }
-            let indent = repository.kind == .worktree ? "    └ " : "  "
+            let inProject = repository.projectID.map(shared.contains) ?? false
+            if inProject, repository.projectID != currentProject { lines.append("  \(repository.project ?? repository.name)") }
+            currentProject = repository.projectID
+            let indent = (inProject ? "  " : "") + (repository.kind == .worktree ? "    └ " : "  ")
             var line = indent + repository.name + "  " + (repository.machine.map { $0 + ":" } ?? "") + repository.path
             if !repository.countInTotals { line += "  [not counted in totals]" }
+            if repository.separate == true { line += "  [kept separate]" }
             if repository.kind == .repository {
                 if repository.editor != "default" { line += "  editor \(repository.editor)" }
                 if repository.recentCommitLimit != RepositoryConfig.defaultRecentCommitLimit { line += "  \(repository.recentCommitLimit) commits" }

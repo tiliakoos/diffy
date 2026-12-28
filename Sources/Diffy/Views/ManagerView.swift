@@ -192,9 +192,9 @@ struct ManagerView: View {
         }
     }
 
-    /// Repositories added to the group; worktrees found under them are not counted.
+    /// Projects in the group; their checkouts are not counted one by one.
     private func repositoryCount(in groupID: UUID) -> Int {
-        store.repositories.filter { $0.groupID == groupID && $0.parentRepositoryID == nil }.count
+        store.projects(in: groupID, includeHidden: true).count
     }
 
     private var pendingGroup: RepositoryGroup? {

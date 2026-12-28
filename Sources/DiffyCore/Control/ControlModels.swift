@@ -71,6 +71,11 @@ public struct RepositoryInfo: Codable, Hashable, Sendable {
     public var groupName: String
     public var parentID: UUID?
     public var parentName: String?
+    /// Checkouts of one project in a group share these, whichever machine they're on.
+    public var project: String?
+    public var projectID: UUID?
+    /// True when the user keeps it apart from the project's other checkouts.
+    public var separate: Bool?
     public var countInTotals: Bool
     /// `default`, `app:<bundle id>` or `command:<shell command>`.
     public var editor: String
@@ -78,7 +83,7 @@ public struct RepositoryInfo: Codable, Hashable, Sendable {
     /// Worktrees under this row the user chose to stop tracking.
     public var hiddenWorktrees: [HiddenWorktreeInfo]
 
-    public init(repository: RepositoryConfig, groups: [RepositoryGroup], repositories: [RepositoryConfig], machines: [Machine] = []) {
+    public init(repository: RepositoryConfig, groups: [RepositoryGroup], repositories: [RepositoryConfig], machines: [Machine] = [], project: Project? = nil) {
         id = repository.id
         name = repository.displayName
         path = repository.path
@@ -88,6 +93,9 @@ public struct RepositoryInfo: Codable, Hashable, Sendable {
         groupName = groups.first { $0.id == repository.groupID }?.name ?? ""
         parentID = repository.parentRepositoryID
         parentName = repository.parentRepositoryID.flatMap { id in repositories.first { $0.id == id }?.displayName }
+        self.project = project?.name
+        projectID = project?.id
+        separate = repository.isKeptSeparate ? true : nil
         countInTotals = !repository.isHidden
         editor = EditorSpec.string(for: repository.editor)
         recentCommitLimit = repository.recentCommitLimit
@@ -149,6 +157,9 @@ public struct RepositoryStatus: Codable, Hashable, Sendable {
     public var lastSeen: Date?
     public var kind: RepositoryKind
     public var parentName: String?
+    /// Checkouts of one project in a group share these, whichever machine they're on.
+    public var project: String?
+    public var projectID: UUID?
     public var countInTotals: Bool
     public var branch: String?
     /// Short SHA when HEAD is detached.
@@ -167,7 +178,7 @@ public struct RepositoryStatus: Codable, Hashable, Sendable {
     /// Present with `--files`.
     public var files: [FileChange]?
 
-    public init(repository: RepositoryConfig, summary: RepoDiffSummary?, parentName: String?, pending: Bool, includeFiles: Bool, machine: MachineInfo? = nil) {
+    public init(repository: RepositoryConfig, summary: RepoDiffSummary?, parentName: String?, pending: Bool, includeFiles: Bool, machine: MachineInfo? = nil, project: Project? = nil) {
         id = repository.id
         name = repository.displayName
         path = repository.path
@@ -176,6 +187,8 @@ public struct RepositoryStatus: Codable, Hashable, Sendable {
         lastSeen = machine?.lastSeen
         kind = repository.isAutoManaged ? .worktree : .repository
         self.parentName = parentName
+        self.project = project?.name
+        projectID = project?.id
         countInTotals = !repository.isHidden
         switch summary?.branch {
         case .branch(let name): branch = name

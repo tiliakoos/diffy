@@ -3,52 +3,35 @@ import SwiftUI
 import DiffyCore
 import Foundation
 
-/// Live drag-to-reorder for the popover's platters.
+/// Live drag-to-reorder for the popover's project cards.
 ///
-/// Built from a snapshot of every platter's frame (in scroll-content coordinates) when the drag
-/// starts. The grabbed sibling, with its children if it's a top-level row, follows the pointer;
-/// the siblings it passes slide out of its way. Everything is a visual offset: nothing changes
-/// height, so the `NSPopover` never resizes mid-drag. The store is only touched on drop.
+/// Built from a snapshot of every card's frame (in scroll-content coordinates) when the drag
+/// starts. The grabbed card follows the pointer; the ones it passes slide out of its way.
+/// Everything is a visual offset: nothing changes height, so the `NSPopover` never resizes
+/// mid-drag. The store is only touched on drop.
 struct PlatterReorder: Equatable {
-    /// The grabbed row.
+    /// The grabbed card.
     let id: UUID
-    /// The rows it reorders among, in display order: a group's top-level rows, or one parent's children.
+    /// Every card, in display order.
     let siblings: [UUID]
-    /// Each sibling and the rows that move with it (a top-level row carries its children).
-    let units: [UUID: [UUID]]
-    /// Each sibling unit's vertical extent when the drag started.
+    /// Each card's vertical extent when the drag started.
     let spans: [UUID: ClosedRange<CGFloat>]
     let spacing: CGFloat
     let startScrollOffset: CGFloat
     var pointerTranslation: CGFloat = 0
-    /// Set when dropping or cancelling, so the grabbed rows animate into their resting place.
+    /// Set when dropping or cancelling, so the grabbed card animates into its resting place.
     var settledTranslation: CGFloat?
 
-    /// Starts a drag of `id` among `rows` (the popover's visible rows, each top-level row
-    /// followed by its children). Nil when the row has nowhere to go or a frame is missing.
-    init?(id: UUID, rows: [RepositoryConfig], frames: [UUID: CGRect], spacing: CGFloat, scrollOffset: CGFloat) {
-        guard let grabbed = rows.first(where: { $0.id == id }) else { return nil }
-        let siblings = rows.filter { $0.parentRepositoryID == grabbed.parentRepositoryID }.map(\.id)
-        guard siblings.count > 1 else { return nil }
-
-        var units: [UUID: [UUID]] = [:]
+    /// Nil when the card has nowhere to go or a frame is missing.
+    init?(id: UUID, siblings: [UUID], frames: [UUID: CGRect], spacing: CGFloat, scrollOffset: CGFloat) {
+        guard siblings.count > 1, siblings.contains(id) else { return nil }
         var spans: [UUID: ClosedRange<CGFloat>] = [:]
         for sibling in siblings {
-            let members = grabbed.parentRepositoryID == nil
-                ? [sibling] + rows.filter { $0.parentRepositoryID == sibling }.map(\.id)
-                : [sibling]
-            let memberFrames = members.compactMap { frames[$0] }
-            guard memberFrames.count == members.count,
-                  let top = memberFrames.map(\.minY).min(),
-                  let bottom = memberFrames.map(\.maxY).max()
-            else { return nil }
-            units[sibling] = members
-            spans[sibling] = top...bottom
+            guard let frame = frames[sibling] else { return nil }
+            spans[sibling] = frame.minY...frame.maxY
         }
-
         self.id = id
         self.siblings = siblings
-        self.units = units
         self.spans = spans
         self.spacing = spacing
         self.startScrollOffset = scrollOffset
@@ -56,7 +39,7 @@ struct PlatterReorder: Equatable {
 
     var originalIndex: Int { siblings.firstIndex(of: id) ?? 0 }
 
-    /// How far the grabbed rows sit from home, kept within the siblings' combined extent.
+    /// How far the grabbed card sits from home, kept within the siblings' combined extent.
     func translation(scrollOffset: CGFloat) -> CGFloat {
         if let settledTranslation { return settledTranslation }
         guard let own = spans[id], let first = siblings.first.flatMap({ spans[$0] }),
@@ -68,7 +51,7 @@ struct PlatterReorder: Equatable {
 
     /// Where the grabbed sibling would land if dropped now. Moving up, it passes a sibling once
     /// its top edge crosses that sibling's middle; moving down, once its bottom edge does. Edges,
-    /// not its own middle, so a tall family can still pass a short row at either end.
+    /// not its own middle, so a tall card can still pass a short row at either end.
     func targetIndex(scrollOffset: CGFloat) -> Int {
         guard let own = spans[id] else { return originalIndex }
         let shift = translation(scrollOffset: scrollOffset)
@@ -84,11 +67,10 @@ struct PlatterReorder: Equatable {
         return target
     }
 
-    /// Vertical offset to draw `row` at; zero for rows outside this sibling set.
-    func offset(for row: UUID, scrollOffset: CGFloat) -> CGFloat {
-        guard let owner = units.first(where: { $0.value.contains(row) })?.key else { return 0 }
-        if owner == id { return translation(scrollOffset: scrollOffset) }
-        guard let index = siblings.firstIndex(of: owner), let own = spans[id] else { return 0 }
+    /// Vertical offset to draw a card at.
+    func offset(for card: UUID, scrollOffset: CGFloat) -> CGFloat {
+        if card == id { return translation(scrollOffset: scrollOffset) }
+        guard let index = siblings.firstIndex(of: card), let own = spans[id] else { return 0 }
         let target = targetIndex(scrollOffset: scrollOffset)
         let shift = own.upperBound - own.lowerBound + spacing
         if index > originalIndex, index <= target { return -shift }
@@ -96,11 +78,7 @@ struct PlatterReorder: Equatable {
         return 0
     }
 
-    func isMoving(_ row: UUID) -> Bool {
-        units[id]?.contains(row) ?? false
-    }
-
-    /// The translation that puts the grabbed rows exactly in the slot at `target`.
+    /// The translation that puts the grabbed card exactly in the slot at `target`.
     func restingTranslation(for target: Int) -> CGFloat {
         let height: (UUID) -> CGFloat = { sibling in
             guard let span = self.spans[sibling] else { return 0 }

@@ -1,36 +1,35 @@
 import DiffyCore
 import SwiftUI
 
+/// A checkout's name, the machine it's on and its branch. Inside a project's card, one that is
+/// only called what the project is called goes by its branch instead.
 struct CheckoutLabel: View {
     let repository: RepositoryConfig
     let branch: BranchInfo?
     var machine: MachineMark? = nil
+    var project: Project? = nil
 
     var body: some View {
-        let isTopLevel = repository.parentRepositoryID == nil
+        let isNested = (project?.checkouts.count ?? 1) > 1
+        let branchText = branchLabel(distinctBranch(branch, for: repository))
+        let goesByBranch = isNested && repository.displayName == project?.name && branchText != nil
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 5) {
-                if repository.parentRepositoryID != nil {
+                if goesByBranch || repository.parentRepositoryID != nil {
                     Image(systemName: "arrow.triangle.branch").foregroundStyle(.secondary)
                 }
-                Text(repository.displayName)
-                    .font(.system(size: 12, weight: .medium))
+                Text(goesByBranch ? branchText ?? "" : repository.displayName)
+                    .font(.system(size: 12, weight: isNested ? .regular : .medium))
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .layoutPriority(1)
-                if isTopLevel, let machine { MachineTag(name: machine.name) }
+                if let machine { MachineTag(name: machine.name) }
             }
-            HStack(spacing: 8) {
-                if let text = branchLabel(distinctBranch(branch, for: repository)) {
-                    BranchLabel(text: text)
-                }
-                if isTopLevel, let machine, machine.isOffline {
-                    LastSeenText(date: machine.lastSeen)
-                        .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize()
-                }
+            if !goesByBranch, let branchText {
+                BranchLabel(text: branchText)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: isTopLevel ? 46 : 34, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: isNested ? 34 : 46, alignment: .leading)
     }
 }
 

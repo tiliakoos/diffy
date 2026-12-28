@@ -19,6 +19,7 @@ struct GroupInspector: View {
 
     @State private var nameDraft = ""
     @State private var labelDraft = ""
+    @State private var openProjects: Set<UUID> = []
     @FocusState private var focusedField: Field?
 
     private var group: RepositoryGroup? {
@@ -29,8 +30,22 @@ struct GroupInspector: View {
         store.groups.firstIndex { $0.id == groupID } ?? 0
     }
 
-    private var repositories: [RepositoryConfig] {
-        store.orderedRepositories(in: groupID, includeHidden: true)
+    /// One line of the list: a project, or one of its checkouts while the project is open.
+    /// A project with a single checkout is just that checkout.
+    private struct Row: Identifiable {
+        let project: Project
+        let checkout: RepositoryConfig?
+
+        var isNested: Bool { checkout != nil && project.checkouts.count > 1 }
+        var id: String { (isNested ? "checkout:" : "project:") + (checkout?.id ?? project.id).uuidString }
+    }
+
+    private var rows: [Row] {
+        store.projects(in: groupID, includeHidden: true).flatMap { project -> [Row] in
+            if project.checkouts.count == 1 { return [Row(project: project, checkout: project.checkouts[0])] }
+            let nested = openProjects.contains(project.id) ? project.checkouts : []
+            return [Row(project: project, checkout: nil)] + nested.map { Row(project: project, checkout: $0) }
+        }
     }
 
     var body: some View {
@@ -97,37 +112,12 @@ struct GroupInspector: View {
                 }
 
                 Section {
-                    if repositories.isEmpty {
+                    if rows.isEmpty {
                         Text("This group has no repositories yet.")
                             .foregroundStyle(.secondary)
                     } else {
-                        ForEach(repositories) { repository in
-                            RepositoryRow(
-                                repository: repository,
-                                summary: store.summaries[repository.id],
-                                machine: MachineMark(repository, in: store),
-                                path: store.machine(for: repository)?.abbreviated(repository.path)
-                                    ?? (repository.path as NSString).abbreviatingWithTildeInPath,
-                                colors: group.diffColors,
-                                isIncluded: inclusionBinding(for: repository),
-                                onSettings: { onRepositorySettings(repository.id) },
-                                onMove: { offset in
-                                    store.moveRepository(repository.id, by: offset, includeHidden: true)
-                                }
-                            )
-                        }
-                        .onMove { offsets, destination in
-                            // A drop that would split a worktree from its parent snaps to the
-                            // nearest allowed place (see `RepositoryOrdering`).
-                            guard let source = offsets.first,
-                                  let order = RepositoryOrdering.siblingOrder(
-                                      moving: repositories[source].id,
-                                      toFlatIndex: destination,
-                                      in: repositories
-                                  )
-                            else { return }
-                            store.reorderSiblings(order)
-                        }
+                        ForEach(rows) { listRow($0, colors: group.diffColors) }
+                            .onMove(perform: move)
                     }
                 } header: {
                     HStack {
@@ -165,6 +155,64 @@ struct GroupInspector: View {
             }
         } else {
             ContentUnavailableView("Group unavailable", systemImage: "questionmark.folder")
+        }
+    }
+
+    @ViewBuilder
+    private func listRow(_ row: Row, colors: DiffColors) -> some View {
+        if let repository = row.checkout {
+            RepositoryRow(
+                repository: repository,
+                isNested: row.isNested,
+                summary: store.summaries[repository.id],
+                machine: MachineMark(repository, in: store),
+                path: store.machine(for: repository)?.abbreviated(repository.path)
+                    ?? (repository.path as NSString).abbreviatingWithTildeInPath,
+                colors: colors,
+                isIncluded: inclusionBinding(for: repository),
+                onSettings: { onRepositorySettings(repository.id) },
+                onMove: { offset in
+                    if !row.isNested {
+                        store.moveProject(row.project.id, in: groupID, by: offset, includeHidden: true)
+                    } else if let order = RepositoryOrdering.siblingOrder(moving: repository.id, by: offset, in: row.project.checkouts) {
+                        store.reorderSiblings(order)
+                    }
+                }
+            )
+        } else {
+            ProjectRow(
+                project: row.project,
+                summaries: row.project.checkouts.filter { !$0.isHidden }.compactMap { store.summaries[$0.id] },
+                places: store.machines.compactMap { machine in
+                    let count = row.project.checkouts.filter { $0.machineID == machine.id }.count
+                    return count > 0 ? "\(count) on \(machine.name)" : nil
+                },
+                colors: colors,
+                isOpen: openProjects.contains(row.project.id),
+                onToggle: { openProjects.formSymmetricDifference([row.project.id]) },
+                onMove: { store.moveProject(row.project.id, in: groupID, by: $0, includeHidden: true) }
+            )
+        }
+    }
+
+    /// Projects move among projects, checkouts within theirs. A drop anywhere else snaps to the
+    /// nearest allowed place.
+    private func move(from offsets: IndexSet, to destination: Int) {
+        guard let source = offsets.first else { return }
+        let rows = rows
+        let moved = rows[source]
+        if moved.isNested, let repository = moved.checkout {
+            guard let start = rows.firstIndex(where: { $0.isNested && $0.project.id == moved.project.id }),
+                  let order = RepositoryOrdering.siblingOrder(
+                      moving: repository.id, toFlatIndex: destination - start, in: moved.project.checkouts
+                  )
+            else { return }
+            store.reorderSiblings(order)
+        } else {
+            let others = rows.enumerated().filter { !$0.element.isNested && $0.element.id != moved.id }
+            var projects = others.map(\.element.project)
+            projects.insert(moved.project, at: others.filter { $0.offset < destination }.count)
+            store.reorderProjects(projects)
         }
     }
 
@@ -260,8 +308,70 @@ struct GroupInspector: View {
     }
 }
 
+private let folderIcon: NSImage = {
+    let icon = NSWorkspace.shared.icon(for: .folder)
+    icon.size = NSSize(width: 22, height: 22)
+    return icon
+}()
+
+/// A project with several checkouts: click to list them.
+private struct ProjectRow: View {
+    let project: Project
+    let summaries: [RepoDiffSummary]
+    /// "2 on build-box", for each other machine with checkouts.
+    let places: [String]
+    let colors: DiffColors
+    let isOpen: Bool
+    let onToggle: () -> Void
+    let onMove: (Int) -> Void
+
+    var body: some View {
+        let added = summaries.reduce(0) { $0 + $1.addedLines }
+        let removed = summaries.reduce(0) { $0 + $1.removedLines }
+        Button(action: onToggle) {
+            HStack(spacing: 10) {
+                Image(nsImage: folderIcon)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(project.name).fontWeight(.medium).lineLimit(1)
+                    Text((["\(project.checkouts.count) checkouts"] + places).joined(separator: ", "))
+                        .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
+                if summaries.contains(where: { $0.errorMessage != nil }) {
+                    Label("Unavailable", systemImage: "exclamationmark.triangle.fill")
+                        .labelStyle(.iconOnly)
+                        .foregroundStyle(.orange)
+                        .help("A checkout can\u{2019}t be read")
+                }
+                if added + removed > 0 {
+                    FileCounts(added: added, removed: removed, isBinary: false, colors: colors)
+                } else if !summaries.isEmpty {
+                    Text("No changes").font(.caption).foregroundStyle(.tertiary)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(isOpen ? 90 : 0))
+                    .frame(width: 16)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
+        .contextMenu {
+            Button(isOpen ? "Hide Checkouts" : "Show Checkouts", action: onToggle)
+            Divider()
+            Button("Move Up") { onMove(-1) }
+            Button("Move Down") { onMove(1) }
+        }
+        .accessibilityAction(named: "Move Up") { onMove(-1) }
+        .accessibilityAction(named: "Move Down") { onMove(1) }
+    }
+}
+
 private struct RepositoryRow: View {
     let repository: RepositoryConfig
+    let isNested: Bool
     let summary: RepoDiffSummary?
     let machine: MachineMark?
     let path: String
@@ -270,21 +380,22 @@ private struct RepositoryRow: View {
     let onSettings: () -> Void
     let onMove: (Int) -> Void
 
-    private static let folderIcon: NSImage = {
-        let icon = NSWorkspace.shared.icon(for: .folder)
-        icon.size = NSSize(width: 22, height: 22)
-        return icon
-    }()
-
     var body: some View {
         HStack(spacing: 10) {
-            Image(nsImage: Self.folderIcon)
+            if isNested {
+                Image(systemName: repository.parentRepositoryID == nil ? "folder" : "arrow.triangle.branch")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 22)
+                    .padding(.leading, 20)
+            } else {
+                Image(nsImage: folderIcon)
+            }
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 6) {
                     Text(repository.displayName)
                         .fontWeight(.medium)
                         .lineLimit(1)
-                    if repository.parentRepositoryID == nil, let machine { MachineTag(name: machine.name) }
+                    if let machine { MachineTag(name: machine.name) }
                 }
                 HStack(spacing: 4) {
                     BranchSubtitle(branch: summary?.branch)
@@ -295,7 +406,6 @@ private struct RepositoryRow: View {
                         .truncationMode(.middle)
                 }
             }
-            .padding(.leading, repository.parentRepositoryID == nil ? 0 : 20)
 
             Spacer()
 

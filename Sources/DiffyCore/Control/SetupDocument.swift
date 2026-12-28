@@ -111,6 +111,8 @@ public struct SetupRepository: Codable, Hashable, Sendable {
     /// `default`, `app:<bundle id>` or `command:<shell command>`.
     public var editor: String?
     public var recentCommitLimit: Int?
+    /// True to show it as a project of its own instead of with its other checkouts.
+    public var separate: Bool?
     /// Worktrees under this repository to keep out of Diffy.
     public var hiddenWorktrees: [HiddenWorktreeInfo]?
 
@@ -121,6 +123,7 @@ public struct SetupRepository: Codable, Hashable, Sendable {
         countInTotals: Bool? = nil,
         editor: String? = nil,
         recentCommitLimit: Int? = nil,
+        separate: Bool? = nil,
         hiddenWorktrees: [HiddenWorktreeInfo]? = nil
     ) {
         self.path = path
@@ -129,6 +132,7 @@ public struct SetupRepository: Codable, Hashable, Sendable {
         self.countInTotals = countInTotals
         self.editor = editor
         self.recentCommitLimit = recentCommitLimit
+        self.separate = separate
         self.hiddenWorktrees = hiddenWorktrees
     }
 }
@@ -155,6 +159,7 @@ extension SetupDocument {
                             countInTotals: !repository.isHidden,
                             editor: EditorSpec.string(for: repository.editor),
                             recentCommitLimit: repository.recentCommitLimit,
+                            separate: repository.isKeptSeparate ? true : nil,
                             hiddenWorktrees: repository.dismissedWorktrees.isEmpty ? nil : repository.dismissedWorktrees.map(HiddenWorktreeInfo.init)
                         )
                     }

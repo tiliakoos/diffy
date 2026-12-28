@@ -78,6 +78,7 @@ public enum SetupPlanner {
                 if let index = repositories.firstIndex(where: { $0.locationKey == location }) {
                     let row = repositories[index]
                     if row.isAutoManaged || row.parentRepositoryID != nil {
+                        repositories[index].origin = repositories.first { $0.id == row.parentRepositoryID }?.origin
                         repositories[index].isAutoManaged = false
                         repositories[index].parentRepositoryID = nil
                         repositories[index].groupID = groupID
@@ -261,6 +262,10 @@ public enum SetupPlanner {
                     lines.append("Show \(validated) recent commits for \(repository.displayName)")
                     repository.recentCommitLimit = validated
                 }
+            }
+            if let separate = setup.separate, separate != repository.isKeptSeparate {
+                lines.append(separate ? "Show \(repository.displayName) as its own project" : "Show \(repository.displayName) with its project's other checkouts")
+                repository.isKeptSeparate = separate
             }
             if let hidden = setup.hiddenWorktrees {
                 let dismissals = hidden.map { DismissedWorktree(path: repository.machineID == nil ? expanded($0.path) : $0.path, branch: $0.branch) }

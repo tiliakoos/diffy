@@ -20,6 +20,7 @@ public enum GitReadCommandKind: CaseIterable, Sendable {
     case isInsideWorkTree
     case upstreamName
     case hasHead
+    case originURL
 }
 
 public enum GitCommandFactory {
@@ -54,6 +55,8 @@ public enum GitCommandFactory {
             suffix = ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]
         case .hasHead:
             suffix = ["rev-parse", "--verify", "-q", "HEAD"]
+        case .originURL:
+            suffix = ["config", "--get", "remote.origin.url"]
         }
 
         return readCommand(repositoryPath: repositoryPath, suffix: suffix)
