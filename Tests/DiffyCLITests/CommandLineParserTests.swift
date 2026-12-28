@@ -16,6 +16,24 @@ final class CommandLineParserTests: XCTestCase {
         return command
     }
 
+    func testMachinesAndPathsOnThem() throws {
+        XCTAssertEqual(try request(["machine", "add", "me@build-box", "--name", "box"]), .addMachine(address: "me@build-box", name: "box"))
+        XCTAssertEqual(try request(["machine", "repos", "box"]), .scanMachine("box"))
+        XCTAssertEqual(try request(["machine", "set", "box", "--address", "me@192.0.2.7"]), .updateMachine("box", name: nil, address: "me@192.0.2.7"))
+        XCTAssertEqual(try request(["machine", "remove", "box", "--remove-repos"]), .removeMachine("box", removeRepositories: true))
+        XCTAssertEqual(try request(["machines"]), .listMachines)
+        XCTAssertNotNil(usageError(["machine", "add"]))
+        XCTAssertNotNil(usageError(["machine", "remove"]))
+
+        XCTAssertEqual(
+            try request(["repo", "add", "box:~/code/api", "--group", "Work"], parser: outside),
+            .addRepository(path: "~/code/api", machine: "box", destination: .group(.name("Work")), name: nil)
+        )
+        XCTAssertEqual(try request(["repo", "remove", "box:/srv/api"]), .removeRepository(.remote(machine: "box", path: "/srv/api")))
+        XCTAssertEqual(try request(["worktree", "restore", "box:/srv/fix"]), .restoreWorktree(path: "/srv/fix", machine: "box"))
+        XCTAssertEqual(try request(["repo", "remove", "/srv/a:/b"]), .removeRepository(.path("/srv/a:/b")), "a colon inside a path is just a path")
+    }
+
     private func usageError(_ arguments: [String], parser: CommandLineParser? = nil) -> UsageError? {
         do {
             _ = try (parser ?? inRepo).parse(arguments)

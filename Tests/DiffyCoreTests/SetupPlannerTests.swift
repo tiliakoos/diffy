@@ -23,6 +23,32 @@ final class SetupPlannerTests: XCTestCase {
         XCTAssertEqual(plan.repositories, repositories)
     }
 
+    func testMachinesExportApplyAndPrune() throws {
+        var (groups, repositories) = state()
+        let box = Machine(name: "build-box", address: "me@build-box", home: "/home/me")
+        repositories.append(RepositoryConfig(displayName: "app", path: "/tmp/plan/app", machineID: box.id, groupID: work.id))
+        let export = SetupDocument(groups: groups, repositories: repositories, machines: [box])
+        let same = try SetupPlanner.plan(export, groups: groups, repositories: repositories, machines: [box], prune: true)
+        XCTAssertEqual(same.changes, [])
+        XCTAssertEqual(same.repositories, repositories, "the same path on two machines stays two rows")
+
+        // The same file on a Mac without the machine adds both.
+        let fresh = try SetupPlanner.plan(export, groups: groups, repositories: repositories.dropLast(), machines: [], prune: false)
+        XCTAssertEqual(fresh.machines.map(\.address), ["me@build-box"])
+        XCTAssertEqual(fresh.addedRepositories.map(\.machineID), [fresh.machines[0].id])
+
+        var local = SetupDocument(groups: groups, repositories: repositories.dropLast())
+        let kept = try SetupPlanner.plan(local, groups: groups, repositories: repositories, machines: [box], prune: true)
+        XCTAssertEqual(kept.machines, [box], "a file that says nothing about machines leaves them")
+        local.machines = []
+        let pruned = try SetupPlanner.plan(local, groups: groups, repositories: repositories, machines: [box], prune: true)
+        XCTAssertEqual(pruned.machines, [])
+        XCTAssertFalse(pruned.repositories.contains { $0.machineID != nil })
+
+        let unknown = SetupDocument(groups: [SetupGroup(name: "Work", repositories: [SetupRepository(path: "/x", machine: "nope")])])
+        XCTAssertThrowsError(try SetupPlanner.plan(unknown, groups: groups, repositories: repositories, machines: [box], prune: false))
+    }
+
     func testCreatesGroupAndAddsRepositoryWithFields() throws {
         let (groups, repositories) = state()
         let document = SetupDocument(groups: [

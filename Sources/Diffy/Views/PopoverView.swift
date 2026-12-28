@@ -331,10 +331,20 @@ struct PopoverView: View {
     @ViewBuilder
     private var changes: some View {
         if let single = singleRepository {
-            if let branch = branchLabel(store.summaries[single.id]?.branch) {
-                BranchLabel(text: branch)
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 4)
+            let branch = branchLabel(store.summaries[single.id]?.branch)
+            let mark = MachineMark(single, in: store)
+            if branch != nil || mark != nil {
+                HStack(spacing: 8) {
+                    if let branch { BranchLabel(text: branch) }
+                    if let mark {
+                        MachineTag(name: mark.name)
+                        if mark.isOffline {
+                            LastSeenText(date: mark.lastSeen).font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.bottom, 4)
             }
             if let summary = store.summaries[single.id]?.menuSummary {
                 if let error = summary.errorMessage {
@@ -348,7 +358,13 @@ struct PopoverView: View {
                         pagingRow(for: single, total: files.count)
                     }
                     .environment(\.countLanes, lanes(for: [single]))
+                    .opacity(store.isOffline(single) ? 0.55 : 1)
                 }
+            } else if let mark, mark.isOffline {
+                Text("\(mark.name) hasn\u{2019}t answered yet.")
+                    .foregroundStyle(.secondary)
+                    .padding(8)
+                    .help(single.machineID.flatMap { store.machineStates[$0]?.problem?.message } ?? "")
             } else {
                 checking
             }
@@ -422,6 +438,7 @@ struct PopoverView: View {
         repositoryRow(repository, summary: summary)
         if let summary, summary.errorMessage == nil {
             repositoryFiles(repository, summary: summary)
+                .opacity(store.isOffline(repository) ? 0.55 : 1)
         }
     }
 
@@ -430,7 +447,7 @@ struct PopoverView: View {
         let showsActions = reorder == nil ? hoveredRow == repository.id : reorder?.id == repository.id
         let reorderable = canReorder(repository)
         return HStack(spacing: 6) {
-            CheckoutLabel(repository: repository, branch: error == nil ? summary?.branch : nil)
+            CheckoutLabel(repository: repository, branch: error == nil ? summary?.branch : nil, machine: MachineMark(repository, in: store))
             if showsActions {
                 if reorderable {
                     Image(systemName: "line.3.horizontal")
@@ -443,6 +460,7 @@ struct PopoverView: View {
                 repositoryMenu(repository)
             }
             repositoryTrailing(repository, summary: summary)
+                .opacity(store.isOffline(repository) ? 0.55 : 1)
         }
         .padding(.horizontal, 8)
         .help(error ?? "")
@@ -485,6 +503,8 @@ struct PopoverView: View {
                 )
                 .fontWeight(.medium)
             }
+        } else if store.isOffline(repository) {
+            Text("\u{2013}").foregroundStyle(.secondary).accessibilityLabel("Not read yet")
         } else {
             ProgressView().controlSize(.mini)
         }
@@ -570,8 +590,8 @@ struct PopoverView: View {
             file: file,
             colors: colors,
             showsCopied: copiedKey == fileCopiedKey(file.path, in: repository),
-            onOpen: { EditorLauncher.open(file: file, in: repository, onError: store.reportEditorError) },
-            onReveal: { reveal(fileURL(file.path, in: repository)) },
+            onOpen: { EditorLauncher.open(file: file, in: repository, on: store.machine(for: repository), onError: store.reportEditorError) },
+            onReveal: repository.machineID == nil ? { reveal(fileURL(file.path, in: repository)) } : nil,
             onCopyPath: { copyPath(file.path, repository) }
         )
     }
@@ -667,6 +687,7 @@ struct PopoverView: View {
         HistoryRow(
             repository: repository,
             branch: store.summaries[repository.id]?.branch,
+            machine: MachineMark(repository, in: store),
             history: store.commitHistories[repository.id],
             errorTitle: store.summaries[repository.id]?.errorMessage.map { errorTitle(for: $0, in: repository) },
             onOpen: { segment = .commits(repository.id) }
@@ -683,6 +704,7 @@ struct PopoverView: View {
             } else {
                 if selected == nil {
                     HistoryRow(repository: repository, branch: store.summaries[id]?.branch,
+                               machine: MachineMark(repository, in: store),
                                history: store.commitHistories[id], errorTitle: nil, onOpen: nil)
                         .contextMenu { repositoryMenuItems(repository) }
                 }
@@ -858,8 +880,10 @@ struct PopoverView: View {
     @ViewBuilder
     private func repositoryMenuItems(_ repository: RepositoryConfig) -> some View {
         let summary = store.summaries[repository.id]
-        Button("Reveal in Finder") { reveal(URL(fileURLWithPath: repository.path)) }
-        Divider()
+        if repository.machineID == nil {
+            Button("Reveal in Finder") { reveal(URL(fileURLWithPath: repository.path)) }
+            Divider()
+        }
         Button("Copy Path") { copySilent(repository.path) }
         if case .branch(let name)? = summary?.branch {
             Button("Copy Branch Name") { copySilent(name) }
@@ -883,7 +907,7 @@ struct PopoverView: View {
             Button("Stop Tracking") {
                 store.dismissWorktree(repositoryID: repository.id)
             }
-            if !store.isGitMainWorktree(repositoryID: repository.id) {
+            if repository.machineID == nil, !store.isGitMainWorktree(repositoryID: repository.id) {
                 Button("Remove Worktree…", role: .destructive) {
                     pendingWorktreeRemoval = repository.id
                 }
@@ -929,7 +953,7 @@ struct PopoverView: View {
     /// A plain-language title for git's most common failures; git's own text goes in the
     /// tooltip and the Copy Error menu item.
     private func errorTitle(for message: String, in repository: RepositoryConfig) -> String {
-        if !FileManager.default.fileExists(atPath: repository.path) {
+        if repository.machineID == nil, !FileManager.default.fileExists(atPath: repository.path) {
             return "Folder not found"
         }
         let lowered = message.lowercased()

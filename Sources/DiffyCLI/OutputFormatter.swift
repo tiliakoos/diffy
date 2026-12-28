@@ -13,6 +13,8 @@ enum OutputFormatter {
         case .settings(let settings): self.settings(settings)
         case .setup(let document): json(document)
         case .plan(let plan): self.plan(plan)
+        case .machines(let machines): self.machines(machines, now: now)
+        case .machine(let report): machine(report)
         }
     }
 
@@ -27,6 +29,8 @@ enum OutputFormatter {
         case .settings(let value): json(value)
         case .setup(let value): json(value)
         case .plan(let value): json(value)
+        case .machines(let value): json(value)
+        case .machine(let value): json(value)
         }
     }
 
@@ -62,6 +66,7 @@ enum OutputFormatter {
                 } else if let sha = row.detachedAt {
                     line += " (detached at \(sha))"
                 }
+                if let machine = row.machine, row.kind == .repository { line += " [\(machine)]" }
                 line += "  " + rowState(row, now: now)
                 if !row.countInTotals { line += "  [not counted in totals]" }
                 lines.append(line)
@@ -84,6 +89,12 @@ enum OutputFormatter {
     }
 
     private static func rowState(_ row: RepositoryStatus, now: Date) -> String {
+        guard row.offline == true else { return readState(row, now: now) }
+        let seen = row.lastSeen.map { "offline, last seen \(age($0, now: now)) ago" } ?? "offline"
+        return row.pending ? seen : readState(row, now: now) + "  " + seen
+    }
+
+    private static func readState(_ row: RepositoryStatus, now: Date) -> String {
         if let error = row.error { return "error: " + (error.split(separator: "\n").first.map(String.init) ?? error) }
         if row.pending { return "reading…" }
         if row.clean { return "✓ clean" }
@@ -137,7 +148,7 @@ enum OutputFormatter {
                 currentGroup = repository.groupID
             }
             let indent = repository.kind == .worktree ? "    └ " : "  "
-            var line = indent + repository.name + "  " + repository.path
+            var line = indent + repository.name + "  " + (repository.machine.map { $0 + ":" } ?? "") + repository.path
             if !repository.countInTotals { line += "  [not counted in totals]" }
             if repository.kind == .repository {
                 if repository.editor != "default" { line += "  editor \(repository.editor)" }
@@ -147,6 +158,26 @@ enum OutputFormatter {
             for hidden in repository.hiddenWorktrees {
                 lines.append("      hidden worktree: \(hidden.path)" + (hidden.branch.map { " (\($0))" } ?? ""))
             }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    static func machines(_ machines: [MachineInfo], now: Date) -> String {
+        guard !machines.isEmpty else { return "No other machines. Add one with `diffy machine add user@host`." }
+        return machines.map { machine in
+            var state = machine.status.rawValue
+            if machine.status == .connected { state += machine.live ? ", live" : ", checked every 10 s" }
+            if let seen = machine.lastSeen, machine.status == .offline { state += ", last seen \(age(seen, now: now)) ago" }
+            let count = "\(machine.repositoryCount) repo\(machine.repositoryCount == 1 ? "" : "s")"
+            return ["\(machine.name)  \(machine.address)  \(state)  \(count)", machine.error.map { "  " + $0 }]
+                .compactMap { $0 }.joined(separator: "\n")
+        }.joined(separator: "\n")
+    }
+
+    static func machine(_ report: MachineReport) -> String {
+        var lines = [report.message] + report.found.map { "  " + $0.reference + ($0.tracked ? "  (tracked)" : "") }
+        if let next = report.found.first(where: { !$0.tracked }) {
+            lines.append("Add one with `diffy repo add \(next.reference) --group GROUP`.")
         }
         return lines.joined(separator: "\n")
     }

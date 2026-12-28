@@ -36,11 +36,12 @@ enum HelpCatalog {
     diffy sets up and reads Diffy, the menu-bar app that shows live diff counts for local git \
     repositories. Everything goes through the running app, so changes show up in the menu bar \
     at once and the app stays the only thing that writes its settings. Diffy never changes \
-    your repositories: it only runs read-only git commands.
+    your repositories: it only runs read-only git commands. Repositories on other machines can join in over SSH.
     """
 
     static let notes = [
         "REPO is a repository's name, its id, or a path (anything with a / or starting with ~ or ., like . for the current directory). Left out, it means the repository you're in.",
+        "A repository on another machine is NAME:PATH, like build-box:~/code/api, where NAME is what diffy machines lists. Add the machine first (diffy machine add). It needs git and Python 3, and `ssh ADDRESS` must work without a password prompt. Diffy installs nothing there and only reads.",
         "GROUP is a group's name (case-insensitive) or id. Commands that change a group and get none use the group of the repository you're in.",
         "Each repository is in exactly one group, and each visible group is one badge in the menu bar. Worktrees Diffy finds under a repository show beneath it and move with it.",
         "Colors are a hex (#AF52DE) or a name: red, orange, yellow, green, mint, teal, cyan, blue, indigo, purple, pink, brown, gray, black, white. --color none removes the badge pill; --additions-color/--removals-color system restore the adaptive green and red.",
@@ -85,13 +86,13 @@ enum HelpCatalog {
                     summary: "Put groups in this order in the menu bar; groups not listed follow.",
                     examples: ["diffy group order Work Side Notes"]),
 
-        CommandHelp("repo add", usage: "diffy repo add [PATH] [--group GROUP | --new-group NAME] [--name NAME]",
+        CommandHelp("repo add", usage: "diffy repo add [[NAME:]PATH] [--group GROUP | --new-group NAME] [--name NAME]",
                     summary: "Track a repository (default: the one you're in) in a new group named after its folder, an existing group, or a new group you name. Worktrees under it are found automatically. Adding the path of a discovered worktree tracks it separately.",
                     options: [("--group GROUP", "Add to this existing group."), ("--new-group NAME", "Add to a new group with this name."), ("--name NAME", "Show it under this name instead of the folder name.")],
-                    examples: ["diffy repo add", "diffy repo add ~/code/api --group Work", "diffy repo add . --new-group Clients --name Portal"]),
+                    examples: ["diffy repo add", "diffy repo add ~/code/api --group Work", "diffy repo add build-box:~/code/api --group Work", "diffy repo add . --new-group Clients --name Portal"]),
         CommandHelp("repo set", usage: "diffy repo set [REPO] [--name NAME] [--count-in-totals yes|no] [--editor EDITOR] [--commit-limit N]",
                     summary: "Change a repository: its name, whether it counts toward its group's badge, the editor files open in, and how many recent commits History shows.",
-                    options: [("--name NAME", "Display name (not for discovered worktrees: they're named after their branch)."), ("--count-in-totals yes|no", "no keeps it out of the badge totals and the popover."), ("--editor EDITOR", "default, app:<bundle id>, or command:<shell command> with {path} and {repo}."), ("--commit-limit N", "1–20 recent commits.")],
+                    options: [("--name NAME", "Display name (not for discovered worktrees: they're named after their branch)."), ("--count-in-totals yes|no", "no keeps it out of the badge totals and the popover."), ("--editor EDITOR", "default, app:<bundle id>, or command:<shell command> with {path}, {repo} and, on another machine, {host}."), ("--commit-limit N", "1–20 recent commits.")],
                     examples: ["diffy repo set --count-in-totals no", "diffy repo set api --editor app:com.microsoft.VSCode"]),
         CommandHelp("repo move", usage: "diffy repo move [REPO] --group GROUP | --new-group NAME",
                     summary: "Move a repository, with its worktrees, to another group or a new one.",
@@ -107,8 +108,23 @@ enum HelpCatalog {
                     options: [("--group GROUP", "Track it in this group."), ("--new-group NAME", "Track it in a new group with this name.")]),
         CommandHelp("worktree stop", usage: "diffy worktree stop [REPO]",
                     summary: "Hide a discovered worktree without touching it on disk. It stays hidden until a different branch is checked out there or you restore it."),
-        CommandHelp("worktree restore", usage: "diffy worktree restore PATH",
+        CommandHelp("worktree restore", usage: "diffy worktree restore [NAME:]PATH",
                     summary: "Show a hidden worktree again. diffy repos lists hidden worktrees."),
+
+        CommandHelp("machines", usage: "diffy machines",
+                    summary: "List other machines: address, whether each answers, when an offline one was last seen, and how many repositories Diffy shows from it."),
+        CommandHelp("machine add", usage: "diffy machine add ADDRESS [--name NAME]",
+                    summary: "Connect to another machine over SSH and list the repositories found on it, ready for diffy repo add. ADDRESS is what you'd type after ssh. Nothing is saved if it can't connect.",
+                    options: [("--name NAME", "What to call it (default: the host's first label).")],
+                    examples: ["diffy machine add me@build-box", "diffy repo add build-box:~/code/api --group Work"]),
+        CommandHelp("machine repos", usage: "diffy machine repos NAME",
+                    summary: "Look for repositories on a machine again, up to four folders below its home folder. Others can be added by path."),
+        CommandHelp("machine set", usage: "diffy machine set NAME [--name NAME] [--address ADDRESS]",
+                    summary: "Rename a machine or change its address. Its repositories stay.",
+                    options: [("--name NAME", "The new name."), ("--address ADDRESS", "The new address.")]),
+        CommandHelp("machine remove", usage: "diffy machine remove NAME [--remove-repos]",
+                    summary: "Forget a machine. Nothing on it changes.",
+                    options: [("--remove-repos", "Also stop tracking its repositories; needed when it has any.")]),
 
         CommandHelp("settings", usage: "diffy settings [--interface modern|classic] [--appearance standard|glass] [--launch-at-login yes|no]",
                     summary: "Show or change app settings. With no options it shows them, with the app version and settings file.",
@@ -118,10 +134,11 @@ enum HelpCatalog {
                     options: [("--output FILE", "Write it to FILE instead.")]),
         CommandHelp("apply", usage: "diffy apply FILE|- [--dry-run] [--prune]",
                     summary: """
-                    Make Diffy match a setup file (JSON, same shape as diffy export) in one step. Groups match by name, repositories by path; a field left out keeps its value. \
+                    Make Diffy match a setup file (JSON, same shape as diffy export) in one step. Groups and machines match by name, repositories by path; a field left out keeps its value. \
                     Listed repositories are added or moved to their listed group; listed groups and repositories take the file's order. \
                     Nothing is removed unless --prune is given. Example file: {"groups": [{"name": "Work", "color": "purple", "label": "W", \
-                    "repositories": [{"path": "~/code/app"}, {"path": "~/code/api", "countInTotals": false}]}]}
+                    "repositories": [{"path": "~/code/app"}, {"path": "~/code/api", "countInTotals": false}, {"machine": "build-box", "path": "~/code/api"}]}], \
+                    "machines": [{"name": "build-box", "address": "me@build-box"}]}
                     """,
                     options: [("--dry-run", "Print what would change, change nothing."), ("--prune", "Also stop tracking groups and repositories the file doesn't list.")],
                     examples: ["diffy apply setup.json --dry-run", "diffy export > setup.json", "cat setup.json | diffy apply -"]),

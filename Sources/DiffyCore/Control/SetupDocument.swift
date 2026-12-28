@@ -10,22 +10,38 @@ public struct SetupDocument: Codable, Hashable, Sendable {
     public static let currentVersion = 1
 
     public var version: Int
+    /// Other machines repositories are on, matched by name.
+    public var machines: [SetupMachine]?
     public var groups: [SetupGroup]
 
-    public init(version: Int = SetupDocument.currentVersion, groups: [SetupGroup]) {
+    public init(version: Int = SetupDocument.currentVersion, groups: [SetupGroup], machines: [SetupMachine]? = nil) {
         self.version = version
         self.groups = groups
+        self.machines = machines
     }
 
     private enum CodingKeys: String, CodingKey {
         case version
+        case machines
         case groups
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         version = try container.decodeIfPresent(Int.self, forKey: .version) ?? Self.currentVersion
+        machines = try container.decodeIfPresent([SetupMachine].self, forKey: .machines)
         groups = try container.decodeIfPresent([SetupGroup].self, forKey: .groups) ?? []
+    }
+}
+
+public struct SetupMachine: Codable, Hashable, Sendable {
+    public var name: String
+    /// `user@host` or an alias from the SSH config.
+    public var address: String
+
+    public init(name: String, address: String) {
+        self.name = name
+        self.address = address
     }
 }
 
@@ -87,6 +103,8 @@ public struct SetupGroup: Codable, Hashable, Sendable {
 public struct SetupRepository: Codable, Hashable, Sendable {
     /// Absolute path (`~` is expanded).
     public var path: String
+    /// The name of the machine `path` is on. Left out, it is on this Mac.
+    public var machine: String?
     /// Defaults to the folder name.
     public var name: String?
     public var countInTotals: Bool?
@@ -98,6 +116,7 @@ public struct SetupRepository: Codable, Hashable, Sendable {
 
     public init(
         path: String,
+        machine: String? = nil,
         name: String? = nil,
         countInTotals: Bool? = nil,
         editor: String? = nil,
@@ -105,6 +124,7 @@ public struct SetupRepository: Codable, Hashable, Sendable {
         hiddenWorktrees: [HiddenWorktreeInfo]? = nil
     ) {
         self.path = path
+        self.machine = machine
         self.name = name
         self.countInTotals = countInTotals
         self.editor = editor
@@ -115,7 +135,7 @@ public struct SetupRepository: Codable, Hashable, Sendable {
 
 extension SetupDocument {
     /// The current setup, every field written out, in menu-bar and display order.
-    public init(groups: [RepositoryGroup], repositories: [RepositoryConfig]) {
+    public init(groups: [RepositoryGroup], repositories: [RepositoryConfig], machines: [Machine] = []) {
         self.init(groups: groups.map { group in
             SetupGroup(
                 name: group.name,
@@ -130,6 +150,7 @@ extension SetupDocument {
                     .map { repository in
                         SetupRepository(
                             path: repository.path,
+                            machine: machines.first { $0.id == repository.machineID }?.name,
                             name: repository.displayName,
                             countInTotals: !repository.isHidden,
                             editor: EditorSpec.string(for: repository.editor),
@@ -138,6 +159,6 @@ extension SetupDocument {
                         )
                     }
             )
-        })
+        }, machines: machines.isEmpty ? nil : machines.map { SetupMachine(name: $0.name, address: $0.address) })
     }
 }

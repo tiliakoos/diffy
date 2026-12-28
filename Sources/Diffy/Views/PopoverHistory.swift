@@ -25,6 +25,7 @@ private func unpushedLabel(_ commits: [RecentCommitSummary]) -> String? {
 struct HistoryRow: View {
     let repository: RepositoryConfig
     let branch: BranchInfo?
+    let machine: MachineMark?
     let history: CommitHistoryState?
     let errorTitle: String?
     let onOpen: (() -> Void)?
@@ -45,7 +46,7 @@ struct HistoryRow: View {
     private var label: some View {
         let commits = history?.commits ?? []
         return HStack(spacing: 6) {
-            CheckoutLabel(repository: repository, branch: branch)
+            CheckoutLabel(repository: repository, branch: branch, machine: machine)
             Group {
                 if let errorTitle {
                     Text(errorTitle).foregroundStyle(.orange)
@@ -207,7 +208,7 @@ struct CommitList: View {
                     .contextMenu {
                         Button("Copy Full Path") { onCopyPath(file.path, repository) }
                         Button("Open Current Version") {
-                            EditorLauncher.openCurrentVersion(path: file.path, in: repository, onError: store.reportEditorError)
+                            EditorLauncher.openCurrentVersion(path: file.path, in: repository, on: store.machine(for: repository), onError: store.reportEditorError)
                         }
                         .disabled(!EditorLauncher.currentVersionExists(path: file.path, in: repository))
                     }

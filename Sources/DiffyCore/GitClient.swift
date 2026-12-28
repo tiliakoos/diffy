@@ -116,6 +116,15 @@ public struct GitClient: @unchecked Sendable {
     private let runner: GitProcessRunning
     private let fileManager: FileManager
     private let maxUntrackedBytes: UInt64
+    /// Set when the repositories are on another machine: files are looked at there, not here.
+    private let remote: RemoteConnection?
+
+    public init(remote: RemoteConnection) {
+        runner = remote
+        fileManager = .default
+        maxUntrackedBytes = 1_000_000
+        self.remote = remote
+    }
 
     public init(
         runner: GitProcessRunning = GitProcessRunner(),
@@ -125,23 +134,28 @@ public struct GitClient: @unchecked Sendable {
         self.runner = runner
         self.fileManager = fileManager
         self.maxUntrackedBytes = maxUntrackedBytes
+        remote = nil
+    }
+
+    private func requireFolder(_ path: String) throws {
+        guard remote != nil || fileManager.fileExists(atPath: path) else {
+            throw GitClientError.invalidRepository(path)
+        }
     }
 
     public func summarize(_ repository: RepositoryConfig, branch: BranchInfo? = nil) throws -> RepoDiffSummary {
-        guard fileManager.fileExists(atPath: repository.path) else {
-            throw GitClientError.invalidRepository(repository.path)
-        }
+        try requireFolder(repository.path)
 
         let staged = try runner.run(GitCommandFactory.command(for: .stagedNumstat, repositoryPath: repository.path))
         let unstaged = try runner.run(GitCommandFactory.command(for: .unstagedNumstat, repositoryPath: repository.path))
         let status = try runner.run(GitCommandFactory.command(for: .porcelainStatus, repositoryPath: repository.path))
 
         let statuses = GitStatusParser.parsePorcelainV1Z(status)
-        let untrackedStats = statuses
-            .filter { $0.value.unstagedStatus == .untracked }
-            .reduce(into: [String: FileLineStat]()) { result, entry in
-                result[entry.key] = statForUntrackedFile(repositoryPath: repository.path, relativePath: entry.key)
-            }
+        let untracked = statuses.filter { $0.value.unstagedStatus == .untracked }.map(\.key)
+        let untrackedStats = Dictionary(
+            zip(untracked, try lineCounts(ofUntracked: untracked, in: repository.path)),
+            uniquingKeysWith: { first, _ in first }
+        )
 
         return RepoDiffBuilder.build(
             repository: repository,
@@ -155,17 +169,13 @@ public struct GitClient: @unchecked Sendable {
 
     /// Run `git worktree list --porcelain` from `parentPath` and parse the output.
     public func discoverWorktrees(parentPath: String) throws -> [WorktreeEntry] {
-        guard fileManager.fileExists(atPath: parentPath) else {
-            throw GitClientError.invalidRepository(parentPath)
-        }
+        try requireFolder(parentPath)
         let output = try runner.run(GitCommandFactory.command(for: .worktreeListPorcelain, repositoryPath: parentPath))
         return GitWorktreeParser.parse(output)
     }
 
     public func validateRepository(path: String) throws {
-        guard fileManager.fileExists(atPath: path) else {
-            throw GitClientError.invalidRepository(path)
-        }
+        try requireFolder(path)
 
         do {
             let output = try runner.run(GitCommandFactory.command(for: .isInsideWorkTree, repositoryPath: path))
@@ -178,9 +188,7 @@ public struct GitClient: @unchecked Sendable {
     }
 
     public func recentCommits(_ repository: RepositoryConfig, limit: Int? = nil) throws -> [RecentCommitSummary] {
-        guard fileManager.fileExists(atPath: repository.path) else {
-            throw GitClientError.invalidRepository(repository.path)
-        }
+        try requireFolder(repository.path)
 
         do {
             _ = try runner.run(GitCommandFactory.command(for: .hasHead, repositoryPath: repository.path))
@@ -223,9 +231,7 @@ public struct GitClient: @unchecked Sendable {
     }
 
     public func commitDetails(_ repository: RepositoryConfig, sha: String) throws -> [HistoricalChangedFile] {
-        guard fileManager.fileExists(atPath: repository.path) else {
-            throw GitClientError.invalidRepository(repository.path)
-        }
+        try requireFolder(repository.path)
         guard Self.isFullObjectID(sha) else {
             throw GitClientError.invalidCommit(sha)
         }
@@ -257,6 +263,14 @@ public struct GitClient: @unchecked Sendable {
 
     private static func isFullObjectID(_ value: String) -> Bool {
         (value.count == 40 || value.count == 64) && value.allSatisfy(\.isHexDigit)
+    }
+
+    private func lineCounts(ofUntracked files: [String], in repositoryPath: String) throws -> [FileLineStat] {
+        guard let remote else {
+            return files.map { statForUntrackedFile(repositoryPath: repositoryPath, relativePath: $0) }
+        }
+        guard !files.isEmpty else { return [] }
+        return try remote.lineCounts(of: files.map { repositoryPath + "/" + $0 }, limit: maxUntrackedBytes)
     }
 
     private func statForUntrackedFile(repositoryPath: String, relativePath: String) -> FileLineStat {

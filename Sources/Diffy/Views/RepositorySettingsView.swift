@@ -26,7 +26,7 @@ struct RepositorySettingsView: View {
                         Text(repository.displayName)
                             .font(.title3.weight(.semibold))
                         BranchSubtitle(branch: store.summaries[repository.id]?.branch)
-                        Text(repository.path)
+                        Text(ControlSelection.reference(to: repository, machines: store.machines))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -128,6 +128,11 @@ struct RepositorySettingsView: View {
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
+                if let machine = store.machine(for: repository) {
+                    Text("Files on \(machine.name) open in VS Code or Cursor over SSH, or with a custom command that uses {host} and {path}.")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
             }
 
             Section {
@@ -192,7 +197,7 @@ struct RepositorySettingsView: View {
             Section {
                 if repository.isAutoManaged {
                     trackingControls(for: repository)
-                    worktreeRemovalControls(for: repository)
+                    if repository.machineID == nil { worktreeRemovalControls(for: repository) }
                 } else {
                     Button("Remove Repository", role: .destructive) {
                         showingRemoveConfirmation = true
